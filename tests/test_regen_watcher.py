@@ -166,3 +166,79 @@ def test_build_self_healer_enabled(tmp_path):
     assert built["auto_heal"] is True
     assert built["burst_threshold"] == 7
     assert built["burst_window"] == 15.0
+
+
+def test_repeated_saves_do_not_restore_a_single_file(tmp_path):
+    """Cinq sauvegardes du même document ne sont pas cinq fichiers distincts."""
+    f = tmp_path / "service.conf"
+    f.write_bytes(b"v0")
+    h = _healer(tmp_path, [f])
+    events = []
+    w = _watcher(
+        tmp_path,
+        h,
+        regen_auto_heal=True,
+        regen_burst_threshold=5,
+        regen_callback=lambda kind, payload: events.append(kind),
+    )
+    for n in range(1, 7):
+        f.write_bytes(f"v{n}".encode())
+        w._check_regeneration(str(f))
+    assert f.read_bytes() == b"v6"
+    assert w.stats.regen_healed == 0
+    assert events == ["drift"] * 6
+
+
+def test_distinct_burst_refresh_expiry_and_rearm(tmp_path, monkeypatch):
+    """La dernière écriture prolonge la fenêtre, sans multiplier les rafales."""
+    from types import SimpleNamespace
+
+    import biocybe.watcher as watcher
+
+    files = [tmp_path / f"{n}.txt" for n in range(4)]
+    for f in files:
+        f.write_bytes(b"original")
+    h = _healer(tmp_path, files)
+    events = []
+    w = _watcher(
+        tmp_path,
+        h,
+        regen_burst_threshold=3,
+        regen_burst_window=10,
+        regen_callback=lambda kind, payload: events.append((kind, payload)),
+    )
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(watcher, "time", clock)
+    for now, index in [
+        (0, 0),
+        (1, 1),
+        (8, 0),
+        (12, 2),
+        (13, 3),
+        (14, 0),
+        (30, 1),
+        (31, 2),
+        (32, 0),
+    ]:
+        f = files[index]
+        f.write_bytes(b"edited")
+        w._check_regeneration(str(f))
+    bursts = [payload for kind, payload in events if kind == "burst"]
+    assert [b["window_count"] for b in bursts] == [3, 3]
+    assert [set(b["paths"]) for b in bursts] == [
+        {str(files[n].resolve()) for n in group} for group in [(0, 2, 3), (0, 1, 2)]
+    ]
+
+
+def test_clean_file_leaves_burst_window(tmp_path):
+    """Le retour à l'état initial retire le fichier de la fenêtre."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    for path in (a, b):
+        path.write_bytes(b"old")
+    h = _healer(tmp_path, [a, b])
+    w = _watcher(tmp_path, h, regen_burst_threshold=2, regen_auto_heal=True)
+    for f, content in [(a, b"edit"), (a, b"old"), (b, b"new")]:
+        f.write_bytes(content)
+        w._check_regeneration(str(f))
+    assert b.read_bytes() == b"new"
+    assert w.stats.regen_healed == 0

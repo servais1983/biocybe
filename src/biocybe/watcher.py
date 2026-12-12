@@ -29,7 +29,7 @@ import logging
 import os
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -225,7 +225,7 @@ class FileSystemWatcher:
         self.regen_auto_heal = bool(regen_auto_heal)
         self.regen_burst_threshold = int(regen_burst_threshold)
         self.regen_burst_window = float(regen_burst_window)
-        self._regen_window: deque[tuple[float, str]] = deque()
+        self._regen_window: OrderedDict[str, float] = OrderedDict()
         self.regen_callback = regen_callback
         self._regen_lock = threading.Lock()
         self.recursive = recursive
@@ -425,23 +425,33 @@ class FileSystemWatcher:
             if entry is None:
                 return  # pas un fichier baseliné
             cur = _sha256_of_file(Path(path))
-            if cur is None or cur == entry.sha256:
-                return  # intact
+            if cur is None:
+                return
+            if cur == entry.sha256:
+                with self._regen_lock:
+                    self._regen_window.pop(key, None)
+                return
         except Exception as exc:
             logger.error("Régénération (check %s) : %s", path, exc)
             return
 
         # Drift détecté sur un fichier protégé
         self.stats.regen_drift_detected += 1
-        now = time.time()
         with self._regen_lock:
-            self._regen_window.append((now, key))
+            # Une entrée par chemin, dans l'ordre de la dernière modification.
+            # L'horloge monotone ne saute pas lors d'une correction NTP.
+            now = time.monotonic()
             cutoff = now - self.regen_burst_window
-            while self._regen_window and self._regen_window[0][0] < cutoff:
-                self._regen_window.popleft()
-            burst = len(self._regen_window) >= self.regen_burst_threshold
-            window_count = len(self._regen_window)
-            window_paths = [p for _, p in self._regen_window]
+            window = self._regen_window
+            while window and next(iter(window.values())) < cutoff:
+                window.popitem(last=False)
+            previous_count = len(window)
+            window[key] = now
+            window.move_to_end(key)
+            window_count = len(window)
+            # Une seule alerte au franchissement, puis réarmement sous le seuil.
+            burst = previous_count < self.regen_burst_threshold <= window_count
+            window_paths = list(window) if burst else []
 
         self._fire_regen_callback("drift", {"path": key})
 

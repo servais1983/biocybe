@@ -5,6 +5,25 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Régénération et validation locale
+
+- Ajout de `biocybe regen self-test` pour rejouer la capture, la détection,
+  la simulation et la restauration dans un répertoire temporaire.
+- Ajout de `biocybe regen verify` pour contrôler les copies référencées
+  sans lire les fichiers actifs. Les deux commandes acceptent `--json`.
+- Le seuil de rafale compte les chemins distincts dans une fenêtre glissante.
+  Une alerte est émise au franchissement du seuil.
+- La capture contrôle la copie écrite ou réutilisée. La simulation vérifie
+  les copies disponibles. Une restauration interrompue nettoie sa copie
+  temporaire.
+- **Compatibilité CLI** — `regen baseline` renvoie 1 si la capture est
+  incomplète ou vide. Les captures réussies restent enregistrées.
+  `regen drift` et `regen heal` renvoient 2 si la référence manque ou est
+  vide. Un manifeste invalide provoque une erreur explicite et reste intact.
+  L’API Python lève alors `ManifestError` à la construction de `SelfHealer`.
+- Les dépendances des tests historiques et des métriques sont incluses
+  dans l’extra `dev`.
+
 ### Durcissement production
 
 - Journal JSON opt-in (`BIOCYBE_LOG_FORMAT=json`) via python-json-logger

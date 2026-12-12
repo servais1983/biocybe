@@ -13,6 +13,7 @@ from .healer import (
     DriftStatus,
     HealAction,
     HealResult,
+    ManifestError,
     SelfHealer,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "DriftStatus",
     "HealAction",
     "HealResult",
+    "ManifestError",
     "SelfHealer",
 ]

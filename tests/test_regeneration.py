@@ -311,3 +311,245 @@ def test_cli_regen_status_empty(tmp_path, capsys):
     )
     assert rc == 0
     assert "Aucune baseline" in capsys.readouterr().out
+
+
+def test_verify_shared_backup_once_and_report_all_paths(tmp_path, monkeypatch):
+    """Deux fichiers identiques ont la même copie de secours."""
+    from biocybe.regeneration import healer
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for f in (a, b):
+        f.write_bytes(b"same")
+    h = _healer(tmp_path)
+    assert h.baseline([a, b]).captured == 2
+    blob = next(h.vault_dir.glob("*/*"))
+    a.unlink()
+    b.write_bytes(b"live")
+    calls = []
+    original = healer._sha256_file
+
+    def counted(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(healer, "_sha256_file", counted)
+    check = h.verify()
+    assert check["ok"] and check["objects_checked"] == 1
+    assert check["baseline_total"] == 2
+    assert calls == [blob]
+    blob.write_bytes(b"oops")
+    check = h.verify()
+    assert not check["ok"]
+    assert check["failed_objects"] == 1
+    assert check["affected_files"] == 2
+    assert set(check["issues"][0]["paths"]) == {str(a.resolve()), str(b.resolve())}
+    assert not a.exists() and b.read_bytes() == b"live"
+
+
+def test_verify_missing_backup_and_dry_run_cli(tmp_path, capsys):
+    """Une sauvegarde absente ne donne jamais une promesse de restauration."""
+    import json
+
+    from biocybe.cli import main
+
+    f = tmp_path / "a.conf"
+    f.write_bytes(b"safe")
+    h = _healer(tmp_path)
+    h.baseline([f])
+    f.write_bytes(b"changed")
+    flags = ["--manifest", str(h.manifest_path), "--vault", str(h.vault_dir)]
+    assert main(["regen", "verify", *flags, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
+    next(h.vault_dir.glob("*/*")).unlink()
+    assert main(["regen", "verify", *flags, "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert not report["ok"] and report["issues"][0]["reason"] == "missing"
+    assert main(["regen", "heal", *flags]) == 1
+    report_text = capsys.readouterr().out
+    assert "[ECHEC]" in report_text and "--execute" not in report_text
+    assert main(["regen", "heal", *flags, "--json"]) == 1
+    (result,) = json.loads(capsys.readouterr().out)
+    assert result["action"] == "failed" and result["dry_run"]
+    assert f.read_bytes() == b"changed"
+
+
+def test_verify_empty_and_absent_manifest_no_directory_creation(tmp_path, capsys):
+    """Pas de faux vert sans copie et pas de création du coffre."""
+    import json
+
+    from biocybe.cli import main
+
+    vault, manifest = tmp_path / "never" / "vault", tmp_path / "never" / "m.json"
+    args = ["regen", "verify", "--vault", str(vault), "--manifest", str(manifest), "--json"]
+    assert main(args) == 2
+    assert not json.loads(capsys.readouterr().out)["ok"]
+    assert not vault.parent.exists()
+    manifest.parent.mkdir()
+    manifest.write_text('{"version":1,"entries":[]}', encoding="utf-8")
+    assert main(args) == 2
+    assert not json.loads(capsys.readouterr().out)["ok"]
+    assert not vault.exists()
+
+
+def test_invalid_manifest_is_not_replaced(tmp_path, capsys):
+    """Erreur explicite et conservation des données pour diagnostic."""
+    import json
+
+    from biocybe.cli import main
+
+    f = tmp_path / "file"
+    f.write_bytes(b"ok")
+    h = _healer(tmp_path)
+    h.baseline([f])
+    entry = next(iter(h._entries.values())).to_dict()
+    flags = ["--manifest", str(h.manifest_path), "--vault", str(h.vault_dir), "--json"]
+    for raw in [
+        b"{",
+        b"[]",
+        b"\xff",
+        b'{"entries":null}',
+        b'{"version":2,"entries":[]}',
+        json.dumps({"version": 1, "entries": [entry, entry]}).encode(),
+        json.dumps({"version": 1, "entries": [dict(entry, sha256="invalid")]}).encode(),
+        json.dumps({"version": 1, "entries": [dict(entry, path="relative")]}).encode(),
+    ]:
+        h.manifest_path.write_bytes(raw)
+        for command in [["verify"], ["baseline", str(f)], ["drift"], ["heal", "--execute"]]:
+            assert main(["regen", *command, *flags]) == 2
+            assert not json.loads(capsys.readouterr().out)["ok"]
+        assert h.manifest_path.read_bytes() == raw
+        assert f.read_bytes() == b"ok"
+
+
+def test_corrupt_backup_dry_run_and_recapture(tmp_path):
+    """Un objet dédupliqué est contrôlé même si son nom est correct."""
+    from biocybe.regeneration import HealAction
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"good")
+    b.write_bytes(b"good")
+    h = _healer(tmp_path)
+    h.baseline([a])
+    blob = next(h.vault_dir.glob("*/*"))
+    blob.write_bytes(b"oops")
+    a.write_bytes(b"edit")
+    assert h.heal()[0].action == HealAction.FAILED
+    assert h.verify()["issues"][0]["reason"] == "corrupt"
+    stats = h.baseline([b])
+    assert stats.errors and stats.captured == 0
+    assert h.stats()["baseline_total"] == 1
+    assert blob.read_bytes() == b"oops" and a.read_bytes() == b"edit"
+
+
+def test_source_changed_during_copy(tmp_path, monkeypatch):
+    """Une copie incohérente ne remplace jamais la référence précédente."""
+    import shutil
+
+    f = tmp_path / "x"
+    f.write_bytes(b"safe")
+    h = _healer(tmp_path)
+    h.baseline([f])
+    f.write_bytes(b"next")
+    original = shutil.copyfile
+
+    def changed(src, dst):
+        f.write_bytes(b"race")
+        return original(src, dst)
+
+    monkeypatch.setattr(shutil, "copyfile", changed)
+    stats = h.baseline([f])
+    assert stats.captured == 0 and stats.errors
+    assert h.verify()["ok"]
+    assert len(list(h.vault_dir.glob("*/*"))) == 1
+    assert h.detect_drift()[0].baseline_sha256 == next(h.vault_dir.glob("*/*")).name
+
+
+def test_restore_failure_cleans_tempfile(tmp_path, monkeypatch):
+    """Une erreur d'écriture préserve la cible sans laisser de copie partielle."""
+    import shutil
+
+    from biocybe.regeneration import HealAction
+
+    f = tmp_path / "x"
+    f.write_bytes(b"safe")
+    h = _healer(tmp_path)
+    h.baseline([f])
+    f.write_bytes(b"edited")
+
+    def fail(src, dst):
+        Path(dst).write_bytes(b"partial")
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(shutil, "copyfile", fail)
+    assert h.heal(dry_run=False)[0].action == HealAction.FAILED
+    assert not list(tmp_path.glob(".heal-*"))
+    assert f.read_bytes() == b"edited"
+
+
+def test_self_test_is_isolated_and_repeatable(tmp_path, monkeypatch, capsys):
+    """Le test fonctionne même avec un coffre local inutilisable, sans y écrire."""
+    import hashlib
+    import json
+
+    from biocybe.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    local = Path("db/regeneration/baseline.json")
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"untouched")
+    Path("service.conf").write_bytes(b"local")
+    for _ in range(2):
+        assert main(["regen", "self-test", "--json"]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["ok"] and len(result["checks"]) == 7
+        hashes = result["sha256"]
+        assert hashes["original"] == hashlib.sha256(b"[service]\nport = 8443\n").hexdigest()
+        assert hashes["original"] == hashes["restored"] != hashes["modified"]
+    assert local.read_bytes() == b"untouched"
+    assert Path("service.conf").read_bytes() == b"local"
+    assert not Path("db/regeneration/vault").exists()
+
+
+def test_self_test_reports_failed_restore(monkeypatch, capsys):
+    """Le code de sortie signale aussi une restauration qui n'a rien écrit."""
+    import json
+
+    from biocybe.cli import main
+    from biocybe.regeneration import SelfHealer
+
+    monkeypatch.setattr(SelfHealer, "heal", lambda *args, **kwargs: [])
+    assert main(["regen", "self-test", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"] and not result["checks"]["integrity"]
+
+
+def test_partial_baseline_reports_failure(tmp_path, capsys):
+    """Une capture partielle est conservée et signalée par un code non nul."""
+    import json
+
+    from biocybe.cli import main
+
+    f = tmp_path / "present.conf"
+    f.write_bytes(b"original")
+    h = _healer(tmp_path)
+    args = ["--manifest", str(h.manifest_path), "--vault", str(h.vault_dir), "--json"]
+    assert main(["regen", "baseline", str(f), str(tmp_path / "absent"), *args]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["captured"] == 1 and len(report["errors"]) == 1
+    assert _healer(tmp_path).verify()["ok"]
+
+
+def test_verify_rejects_non_file_and_unreadable(tmp_path, monkeypatch):
+    """Un objet indisponible ne doit pas être présenté comme restaurable."""
+    from biocybe.regeneration import healer
+
+    f = tmp_path / "a"
+    f.write_bytes(b"original")
+    h = _healer(tmp_path)
+    h.baseline([f])
+    blob = next(h.vault_dir.glob("*/*"))
+    monkeypatch.setattr(healer, "_sha256_file", lambda path: None)
+    assert h.verify()["issues"][0]["reason"] == "unreadable"
+    blob.unlink()
+    blob.mkdir()
+    assert h.verify()["issues"][0]["reason"] == "invalid_type"

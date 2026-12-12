@@ -1687,9 +1687,12 @@ def cmd_swarm_status(args: argparse.Namespace) -> int:
 
 
 def _make_healer(args):
-    from .regeneration import SelfHealer
+    from .regeneration import ManifestError, SelfHealer
 
-    return SelfHealer(vault_dir=args.vault, manifest_path=args.manifest)
+    healer = SelfHealer(vault_dir=args.vault, manifest_path=args.manifest)
+    if args.regen_command in {"verify", "drift", "heal"} and not healer.stats()["baseline_total"]:
+        raise ManifestError("Aucune baseline exploitable. Vérifiez le chemin du manifeste.")
+    return healer
 
 
 def cmd_regen_baseline(args: argparse.Namespace) -> int:
@@ -1716,7 +1719,54 @@ def cmd_regen_baseline(args: argparse.Namespace) -> int:
         if stats.errors:
             print(f"  Erreurs : {len(stats.errors)}")
         print(f"  Coffre : {healer.vault_dir}")
-    return 0
+    return 1 if stats.errors or stats.skipped_too_big or not stats.captured else 0
+
+
+def cmd_regen_self_test(args: argparse.Namespace) -> int:
+    """Rejoue le cycle sur un témoin temporaire sans utiliser le coffre existant."""
+    from .regeneration.selftest import run_self_test
+
+    result = run_self_test()
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print("BioCybe | Test isolé de régénération sur service.conf")
+        labels = {
+            "capture": "Capture du fichier de référence (port 8443)",
+            "vault": "Relecture du coffre et contrôle SHA-256",
+            "drift": "Détection du passage au port 8080",
+            "dry_run": "Simulation sans modification du fichier",
+            "restore": "Restauration du fichier témoin",
+            "integrity": "Empreinte d'origine retrouvée, aucun écart",
+            "audit": "Événements de test isolés du journal opérationnel",
+        }
+        for name, ok in result["checks"].items():
+            print(f"  [{'OK' if ok else 'ÉCHEC'}] {labels[name]}")
+        print(f"  SHA-256 initial  {result['sha256']['original']}")
+        print(f"  SHA-256 modifié  {result['sha256']['modified']}")
+        print(f"  SHA-256 final    {result['sha256']['restored']}")
+    return 0 if result["ok"] else 1
+
+
+def cmd_regen_verify(args: argparse.Namespace) -> int:
+    """Contrôle le coffre indépendamment des fichiers actifs."""
+    report = _make_healer(args).verify()
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        status = "OK" if report["ok"] else "ÉCHEC"
+        print(
+            f"Coffre [{status}] — {report['objects_checked']} objet(s) contrôlé(s) "
+            f"pour {report['baseline_total']} fichier(s)"
+        )
+        if not report["ok"]:
+            print(
+                f"Objets en échec : {report['failed_objects']} | Fichiers concernés : {report['affected_files']}"
+            )
+            for item in report["issues"][:50]:
+                print(f"  [{item['reason']}] {item['sha256']} ({len(item['paths'])} fichier(s))")
+            print("Consultez --json pour la liste complète des chemins concernés.")
+    return 0 if report["ok"] else 1
 
 
 def cmd_regen_drift(args: argparse.Namespace) -> int:
@@ -1758,13 +1808,14 @@ def cmd_regen_heal(args: argparse.Namespace) -> int:
             print(f"Regeneration : {len(restored)} fichier(s) restaure(s), {len(failed)} echec(s)")
             for r in restored:
                 print(f"  [RESTAURE] {r.path} (etait {r.status_before.value})")
-            for r in failed:
-                print(f"  [ECHEC]    {r.path} : {r.error}")
         else:
             print(f"[DRY-RUN] {len(would)} fichier(s) seraient restaures :")
             for r in would:
                 print(f"  [{r.status_before.value:8}] {r.path}")
-            print("\nAjoute --execute pour restaurer reellement.")
+            if would and not failed:
+                print("\nAjoute --execute pour restaurer reellement.")
+        for r in failed:
+            print(f"  [ECHEC]    {r.path} : {r.error}")
     return 1 if failed else 0
 
 
@@ -3446,6 +3497,18 @@ def _build_parser() -> argparse.ArgumentParser:
     regen_base.add_argument("--manifest", default=DEFAULT_BASELINE)
     regen_base.add_argument("--json", action="store_true")
 
+    regen_test = regen_sub.add_parser(
+        "self-test", help="Teste la régénération sur un témoin dans un dossier temporaire"
+    )
+    regen_test.add_argument("--json", action="store_true")
+
+    regen_verify = regen_sub.add_parser(
+        "verify", help="Contrôle les copies du coffre par taille et SHA-256, sans restauration"
+    )
+    regen_verify.add_argument("--vault", default=DEFAULT_VAULT)
+    regen_verify.add_argument("--manifest", default=DEFAULT_BASELINE)
+    regen_verify.add_argument("--json", action="store_true")
+
     regen_drift = regen_sub.add_parser(
         "drift", help="Detecte les fichiers modifies/supprimes vs la baseline"
     )
@@ -3783,14 +3846,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.swarm_command == "status":
             return cmd_swarm_status(args)
     if args.command == "regen":
-        if args.regen_command == "baseline":
-            return cmd_regen_baseline(args)
-        if args.regen_command == "drift":
-            return cmd_regen_drift(args)
-        if args.regen_command == "heal":
-            return cmd_regen_heal(args)
-        if args.regen_command == "status":
-            return cmd_regen_status(args)
+        from .regeneration import ManifestError
+
+        commands = {
+            "baseline": cmd_regen_baseline,
+            "verify": cmd_regen_verify,
+            "self-test": cmd_regen_self_test,
+            "drift": cmd_regen_drift,
+            "heal": cmd_regen_heal,
+            "status": cmd_regen_status,
+        }
+        try:
+            return commands[args.regen_command](args)
+        except (ManifestError, OSError) as exc:
+            if args.json:
+                print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            else:
+                print(f"Régénération indisponible : {exc}", file=sys.stderr)
+            return 2
     if args.command == "memory":
         if args.memory_command == "stats":
             return cmd_memory_stats(args)

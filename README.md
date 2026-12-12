@@ -14,6 +14,27 @@ Version 0.2.0 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
 
 ---
 
+## Essayer la régénération
+
+Depuis un environnement Python virtuel activé à la racine du dépôt, lancez
+l’exercice sur un fichier témoin.
+
+```bash
+python -m pip install -e .
+biocybe regen self-test
+```
+
+BioCybe crée un fichier `service.conf` dans un dossier temporaire, enregistre
+le port `8443`, puis le remplace par `8080`. La simulation laisse cette
+modification intacte. La restauration remet le port initial et vérifie que
+l’empreinte SHA-256 du fichier correspond à celle de départ.
+
+Les sept contrôles utilisent un coffre temporaire. À la fin de l’exercice,
+BioCybe supprime le dossier de test. Le journal applicatif habituel peut
+recevoir des messages, mais les événements de l’exercice restent hors
+du journal d’audit opérationnel. Pour automatiser le test, utilisez
+`biocybe regen self-test --json`.
+
 ## Sommaire
 
 - [Apercu](#apercu)
@@ -46,11 +67,11 @@ DETECTER  ->  APPRENDRE  ->  NEUTRALISER  ->  REGENERER
 Principes directeurs :
 
 - **Transparence** : code ouvert, regles lisibles, decisions tracables.
-- **Reversibilite** : quarantaine, suspension de processus et restauration
-  sont reversibles ; les actions destructives sont opt-in et en dry-run
-  par defaut.
-- **Production-ready** : pas de mode demonstration ; chaque capacite est
-  testee en conditions reelles et deployable (systemd, Docker, Kubernetes).
+- **Contrôle des actions** — la quarantaine et la suspension sont réversibles.
+  La restauration remplace les fichiers concernés et reste en simulation
+  par défaut.
+- **Déploiement progressif** — test local, observation sur un périmètre pilote,
+  puis activation explicite des actions de réponse.
 
 ---
 
@@ -177,19 +198,51 @@ Reponse secondaire : un indicateur deja rencontre obtient un verdict
 instantane, la confiance se renforce a chaque recurrence, les faux positifs
 confirmes ne re-alertent plus (reduction du bruit SOC).
 
-### Auto-regeneration (self-healing, anti-ransomware)
+### Régénération des fichiers protégés
+
+Créez la référence à partir de fichiers dont vous avez validé le contenu.
+Conservez le manifeste et le coffre hors des dossiers surveillés.
 
 ```bash
-biocybe regen baseline /etc/nginx /var/www/html   # capture l'etat sain
-biocybe regen drift                                # ecarts vs baseline (exit 1 si drift)
-biocybe regen heal                                 # dry-run : montre ce qui serait restaure
-biocybe regen heal --execute                       # restaure depuis le coffre integre
+biocybe regen baseline ./dossier-temoin
+biocybe regen verify --json
+biocybe regen drift
+biocybe regen heal
 ```
 
-Cas ransomware : avec `regeneration.auto_heal` active, le daemon detecte une
-modification de masse de fichiers proteges (signature ransomware) et restaure
-automatiquement les fichiers chiffres, avec verification d'integrite et
-ecriture atomique.
+- `verify` lit le manifeste puis contrôle la taille et l’empreinte SHA-256
+  de chaque copie du coffre. Une copie commune à plusieurs fichiers n’est
+  lue qu’une fois. Le rapport JSON détaille les erreurs et les chemins
+  concernés dans `issues`. Ces chemins peuvent être sensibles.
+- `drift` compare les fichiers actifs à la référence.
+- `heal` simule la restauration et signale les copies inutilisables.
+  Après examen, `biocybe regen heal --path ./dossier-temoin/service.conf --execute`
+  permet de restaurer un seul fichier. Cette opération remplace son contenu.
+
+Pour vérifier un coffre existant avec des chemins personnalisés, indiquez
+les deux emplacements à chaque commande avec `--vault` et `--manifest`.
+Les chemins par défaut sont relatifs au dossier courant.
+
+| Code de sortie de `regen verify` | Interprétation |
+| --- | --- |
+| 0 | Toutes les copies référencées sont lisibles et conformes au manifeste. |
+| 1 | Au moins une copie est absente, illisible, irrégulière ou corrompue. |
+| 2 | La référence est absente, vide ou inexploitable. |
+
+La vérification porte sur les entrées enregistrées. Une capture partielle
+renvoie le code 1 même si toutes les copies enregistrées passent ensuite
+le contrôle. Vérifiez également le rapport de capture.
+
+Le contrôle repose sur la confiance accordée au manifeste. Il ne valide ni
+les droits d’écriture sur les destinations ni la capacité de restaurer une
+machine entière. Conservez une sauvegarde indépendante et testez la reprise.
+
+**Pour un pilote**, gardez `regeneration.auto_heal` à `false`. Le seuil
+de rafale porte sur des chemins protégés distincts. Plusieurs sauvegardes
+du même fichier actualisent une seule entrée. Une opération de maintenance
+peut aussi modifier plusieurs fichiers légitimement. Avec l’automatisation
+activée, une rafale peut restaurer tous les fichiers en écart de la référence,
+y compris ceux qui avaient été modifiés avant la rafale.
 
 ### Immunite collective (swarm)
 

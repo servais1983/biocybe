@@ -81,6 +81,11 @@ network = [
 ]
 # Dev : tests, lint, format, audit sécurité.
 dev = [
+    # Dépendances requises par les tests des modules historiques et des métriques.
+    "matplotlib>=3.7",
+    "networkx>=3.0",
+    "numpy>=1.24",
+    "prometheus-client>=0.19",
     "pytest>=7.4",
     "pytest-cov>=4.1",
     "pytest-asyncio>=0.21",

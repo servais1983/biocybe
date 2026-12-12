@@ -41,8 +41,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
+import re
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -56,6 +59,18 @@ DEFAULT_VAULT_DIR = "db/regeneration/vault"
 DEFAULT_MANIFEST = "db/regeneration/baseline.json"
 DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024  # 100 Mo / fichier baseliné
 DEFAULT_MAX_HEAL_PER_RUN = 10_000  # anti-emballement
+
+
+class ManifestError(ValueError):
+    """Le manifeste existant ne peut pas servir de référence fiable."""
+
+
+_VAULT_ERRORS = {
+    "missing": "contenu absent du coffre",
+    "unreadable": "objet du coffre illisible",
+    "invalid_type": "objet du coffre non régulier",
+    "corrupt": "objet du coffre corrompu (taille ou SHA-256 incorrect)",
+}
 
 
 class DriftStatus(str, Enum):
@@ -170,8 +185,6 @@ class SelfHealer:
         self.max_file_bytes = int(max_file_bytes)
         self.max_heal_per_run = int(max_heal_per_run)
         self._audit_fn = audit_fn
-        self.vault_dir.mkdir(parents=True, exist_ok=True)
-        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
         self._entries: dict[str, BaselineEntry] = self._load_manifest()
 
     # ------------------------------------------------------------------
@@ -179,16 +192,46 @@ class SelfHealer:
     # ------------------------------------------------------------------
 
     def _load_manifest(self) -> dict[str, BaselineEntry]:
-        if not self.manifest_path.exists():
-            return {}
         try:
-            data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-            return {e["path"]: BaselineEntry.from_dict(e) for e in data.get("entries", [])}
-        except (json.JSONDecodeError, OSError, KeyError) as exc:
-            logger.warning("Baseline illisible (%s) — repart de zéro", exc)
-            return {}
+            raw = self.manifest_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}  # première capture
+        except (OSError, UnicodeError) as exc:
+            raise ManifestError(f"Manifeste illisible ({self.manifest_path})") from exc
+
+        try:
+            data = json.loads(raw)
+            if not isinstance(data, dict) or data.get("version") != 1:
+                raise ValueError("version de manifeste non prise en charge")
+            if not isinstance(data.get("entries"), list):
+                raise ValueError("liste des entrées absente ou invalide")
+            entries: dict[str, BaselineEntry] = {}
+            sizes: dict[str, int] = {}
+            for row in data["entries"]:
+                if not isinstance(row, dict):
+                    raise ValueError("entrée invalide")
+                entry = BaselineEntry.from_dict(row)
+                if (
+                    not isinstance(entry.path, str)
+                    or not Path(entry.path).is_absolute()
+                    or "\0" in entry.path
+                ):
+                    raise ValueError("chemin absolu requis")
+                if entry.path in entries:
+                    raise ValueError("chemin dupliqué")
+                if not re.fullmatch(r"[a-f0-9]{64}", entry.sha256):
+                    raise ValueError("empreinte SHA-256 invalide")
+                if entry.size < 0 or sizes.setdefault(entry.sha256, entry.size) != entry.size:
+                    raise ValueError("taille incohérente")
+                if not math.isfinite(entry.mtime) or not 0 <= entry.mode <= 0o777:
+                    raise ValueError("métadonnées invalides")
+                entries[entry.path] = entry
+            return entries
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+            raise ManifestError(f"Manifeste invalide ({self.manifest_path}) : {exc}") from exc
 
     def _save_manifest(self) -> None:
+        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 1,
             "updated_at": datetime.now().isoformat(timespec="seconds"),
@@ -214,16 +257,63 @@ class SelfHealer:
         # Shard par préfixe pour éviter des dossiers à 1M de fichiers
         return self.vault_dir / sha256[:2] / sha256
 
-    def _store_in_vault(self, src: Path, sha256: str) -> None:
+    def _vault_issue(self, sha256: str, size: int, *, check_hash: bool = True) -> str | None:
+        """Contrôle un objet. L'exécution contrôle le hash de la copie temporaire."""
+        path = self._vault_path(sha256)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return "missing"
+        except OSError:
+            return "unreadable"
+        if not stat.S_ISREG(info.st_mode):
+            return "invalid_type"
+        if info.st_size != size:
+            return "corrupt"
+        if check_hash:
+            actual = _sha256_file(path)
+            if actual is None:
+                return "unreadable"
+            if actual != sha256:
+                return "corrupt"
+        return None
+
+    def verify(self) -> dict[str, Any]:
+        """Vérifie chaque objet référencé une seule fois, sans lire les fichiers actifs."""
+        groups: dict[str, list[str]] = {}
+        for entry in self._entries.values():
+            groups.setdefault(entry.sha256, []).append(entry.path)
+        issues = []
+        affected = 0
+        for digest, paths in groups.items():
+            reason = self._vault_issue(digest, self._entries[paths[0]].size)
+            if reason:
+                issues.append({"sha256": digest, "reason": reason, "paths": paths})
+                affected += len(paths)
+        return {
+            "ok": bool(groups) and not issues,
+            "baseline_total": len(self._entries),
+            "objects_checked": len(groups),
+            "failed_objects": len(issues),
+            "affected_files": affected,
+            "issues": issues,
+        }
+
+    def _store_in_vault(self, src: Path, sha256: str, size: int) -> None:
         dst = self._vault_path(sha256)
-        if dst.exists():
-            return  # dédup : contenu déjà présent
+        issue = self._vault_issue(sha256, size)
+        if issue is None:
+            return
+        if issue != "missing":
+            raise OSError(_VAULT_ERRORS[issue])
         dst.parent.mkdir(parents=True, exist_ok=True)
         # Copie atomique dans le coffre
         fd, tmp = tempfile.mkstemp(prefix=".vault-", dir=str(dst.parent))
         os.close(fd)
         try:
             shutil.copyfile(src, tmp)
+            if Path(tmp).stat().st_size != size or _sha256_file(Path(tmp)) != sha256:
+                raise OSError("source modifiée pendant la capture ou copie incohérente")
             os.replace(tmp, dst)
         except Exception:
             try:
@@ -250,11 +340,17 @@ class SelfHealer:
                         self._baseline_one(f, stats)
             else:
                 stats.errors.append(f"introuvable: {p}")
-        self._save_manifest()
+        if stats.captured:
+            self._save_manifest()
         self._audit(
             "regen_baseline",
-            outcome="captured",
-            details={"captured": stats.captured, "total_bytes": stats.total_bytes},
+            outcome="partial" if stats.errors or stats.skipped_too_big else "captured",
+            details={
+                "captured": stats.captured,
+                "total_bytes": stats.total_bytes,
+                "errors": len(stats.errors),
+                "skipped": len(stats.skipped_too_big),
+            },
         )
         logger.info(
             "Baseline : %d fichiers capturés (%d octets), %d trop gros, %d erreurs",
@@ -275,7 +371,7 @@ class SelfHealer:
             if sha is None:
                 stats.errors.append(str(f))
                 return
-            self._store_in_vault(f, sha)
+            self._store_in_vault(f, sha, st.st_size)
             key = str(f.resolve())
             self._entries[key] = BaselineEntry(
                 path=key,
@@ -352,12 +448,24 @@ class SelfHealer:
             )
             drift = drift[: self.max_heal_per_run]
 
+        checked: dict[str, str | None] = {}
         for item in drift:
             entry = self._entries.get(item.path)
             if entry is None:
                 continue
             if dry_run:
-                results.append(HealResult(item.path, HealAction.WOULD_RESTORE, item.status, True))
+                if entry.sha256 not in checked:
+                    checked[entry.sha256] = self._vault_issue(entry.sha256, entry.size)
+                issue = checked[entry.sha256]
+                results.append(
+                    HealResult(
+                        item.path,
+                        HealAction.FAILED if issue else HealAction.WOULD_RESTORE,
+                        item.status,
+                        True,
+                        error=_VAULT_ERRORS[issue] if issue else None,
+                    )
+                )
                 continue
             res = self._restore_one(entry, item.status)
             results.append(res)
@@ -369,6 +477,7 @@ class SelfHealer:
             details={
                 "candidates": len(drift),
                 "restored": executed,
+                "failed": sum(r.action == HealAction.FAILED for r in results),
                 "dry_run": dry_run,
             },
         )
@@ -378,14 +487,16 @@ class SelfHealer:
 
     def _restore_one(self, entry: BaselineEntry, status_before: DriftStatus) -> HealResult:
         vault = self._vault_path(entry.sha256)
-        if not vault.exists():
+        issue = self._vault_issue(entry.sha256, entry.size, check_hash=False)
+        if issue:
             return HealResult(
                 entry.path,
                 HealAction.FAILED,
                 status_before,
                 False,
-                error="contenu absent du coffre",
+                error=_VAULT_ERRORS[issue],
             )
+        tmp: str | None = None
         target = Path(entry.path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -396,7 +507,6 @@ class SelfHealer:
             # Vérification d'intégrité AVANT de remplacer
             restored_hash = _sha256_file(Path(tmp))
             if restored_hash != entry.sha256:
-                os.unlink(tmp)
                 return HealResult(
                     entry.path,
                     HealAction.FAILED,
@@ -405,6 +515,7 @@ class SelfHealer:
                     error=f"intégrité KO (vault corrompu ? {restored_hash} != {entry.sha256})",
                 )
             os.replace(tmp, target)
+            tmp = None
             # Restaure les permissions d'origine (best-effort)
             try:
                 os.chmod(target, entry.mode)
@@ -413,6 +524,12 @@ class SelfHealer:
             return HealResult(entry.path, HealAction.RESTORED, status_before, False)
         except OSError as exc:
             return HealResult(entry.path, HealAction.FAILED, status_before, False, error=str(exc))
+        finally:
+            if tmp is not None:
+                try:
+                    Path(tmp).unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Nettoyage du fichier temporaire impossible : %s", exc)
 
     # ------------------------------------------------------------------
     # Stats / audit
@@ -460,5 +577,6 @@ __all__ = [
     "DriftStatus",
     "HealAction",
     "HealResult",
+    "ManifestError",
     "SelfHealer",
 ]
