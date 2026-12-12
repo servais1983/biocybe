@@ -13,6 +13,34 @@ RUN apk --no-cache upgrade && \
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# CVE-2026-19552. Rétroportage CPython limité à cette image, à retirer dès
+# l'intégration dans Wolfi. https://github.com/python/cpython/commit/8dde46eaa6baf5f027a7234845b20d50b509624e
+RUN python${PYTHON_VERSION} - <<'PY'
+import inspect
+import py_compile
+import ssl
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 15, 3):
+    raise SystemExit("Python 3.15.3 minimum requis pour les images")
+print(sys.version)
+method = inspect.getsource(ssl.get_server_certificate)
+guard = "check_hostname=ca_certs is not None,"
+if guard not in method:
+    source = Path(ssl.__file__)
+    original = source.read_text(encoding="utf-8")
+    target = "cafile=ca_certs)"
+    if "check_hostname" in method or method.count(target) != 1 or original.count(method) != 1:
+        raise SystemExit("Vérifier le correctif TLS de la nouvelle version de Python")
+    fixed = method.replace(target, guard + " " + target)
+    source.write_text(original.replace(method, fixed), encoding="utf-8")
+    # Wolfi distribue un cache pyc dont Python ne revérifie pas la source.
+    py_compile.compile(str(source), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+    print("CVE-2026-19552 : correctif CPython appliqué")
+PY
+
 # ---- Construction. Le venv livré ne contient ni pip ni les outils de compilation. ----
 FROM base AS builder
 ARG BIOCYBE_EXTRAS=""

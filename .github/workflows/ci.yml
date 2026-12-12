@@ -226,6 +226,13 @@ jobs:
           docker logs biocybe-api
           docker stop biocybe-api
 
+      - name: Tester les correctifs Python dans les deux images
+        run: |
+          for image in biocybe:ci-${{ github.sha }} biocybe:ci-web-${{ github.sha }}; do
+            docker run --rm -i --network none --read-only --tmpfs /tmp --cap-drop=ALL \
+              --entrypoint python "$image" - < docker/check_python.py
+          done
+
       # ---- Phase 2.4.c — Supply chain : SBOM + vulnerability scan ----
       - name: Génération SBOM (SPDX + CycloneDX) avec syft
         uses: anchore/sbom-action@v0
