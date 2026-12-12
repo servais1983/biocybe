@@ -48,8 +48,25 @@ docker build -t biocybe:latest .
 docker build --build-arg BIOCYBE_EXTRAS=web -t biocybe:web .
 ```
 
-L'image est multi-stage, non-root (uid 10001), avec tini en PID 1, le
-cache YARA précompilé (démarrage ~200 ms) et des labels OCI de provenance.
+Les deux profils utilisent la même base Wolfi et Python 3.12. La référence
+de l’image de base est épinglée par son empreinte dans le Dockerfile. Les
+paquets système sont mis à jour à la construction. Pour reprendre les correctifs
+sans réutiliser les anciennes couches, ajouter `--no-cache` à `docker build`.
+
+Le compte `biocybe` (UID et GID 10001) lance le programme avec Tini.
+Les outils de compilation et le gestionnaire pip restent dans le constructeur.
+Le code du programme appartient à root. Le dossier de données et les volumes
+`db`, `logs` et `quarantine` restent accessibles au compte du service.
+Le cache YARA est préparé sous cette même identité.
+
+La CI vérifie les modules natifs, les permissions et la régénération avec
+un système de fichiers en lecture seule. Elle contrôle l’inventaire du cœur
+et analyse les deux images avec Grype. L’artefact `supply-chain-<sha>`
+contient les inventaires SPDX et CycloneDX du cœur, ainsi que les rapports
+`core.sarif` et `web.sarif`. Une alerte élevée ou critique fait échouer la
+validation après archivage. Les autres résultats restent visibles. Comparer
+les rapports à chaque reconstruction, car les versions des paquets et les
+avis de sécurité évoluent même à code inchangé.
 
 ---
 
