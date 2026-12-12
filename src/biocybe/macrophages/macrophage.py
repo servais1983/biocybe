@@ -76,12 +76,23 @@ class SystemMonitor:
         Returns:
             Dict: Métriques système collectées
         """
+        # La fréquence et la liste des connexions ne sont pas disponibles sur tous les hôtes.
+        read_frequency = getattr(psutil, "cpu_freq", None)
+        try:
+            frequency = read_frequency() if read_frequency is not None else None
+        except (NotImplementedError, OSError, psutil.Error):
+            frequency = None
+        try:
+            connection_count = len(psutil.net_connections())
+        except (NotImplementedError, OSError, psutil.Error):
+            connection_count = None
+
         metrics = {
             "timestamp": datetime.now().isoformat(),
             "cpu": {
                 "percent": psutil.cpu_percent(interval=1),
                 "count": psutil.cpu_count(),
-                "freq": psutil.cpu_freq().current if psutil.cpu_freq() else None,
+                "freq": frequency.current if frequency is not None else None,
                 "load_avg": os.getloadavg() if hasattr(os, "getloadavg") else None,
             },
             "memory": {
@@ -97,7 +108,7 @@ class SystemMonitor:
                 else None,
             },
             "network": {
-                "connections": len(psutil.net_connections()),
+                "connections": connection_count,
                 "io_counters": psutil.net_io_counters()._asdict()
                 if psutil.net_io_counters()
                 else None,

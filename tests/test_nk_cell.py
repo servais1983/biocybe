@@ -17,6 +17,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 
+def _target_pid() -> int:
+    """Réserver des PID fictifs distincts de ceux du test et de son parent."""
+    return max(10_000, os.getpid(), os.getppid()) + 1
+
+
 # ----------------------------------------------------------------------
 # Décision : garde-fous
 # ----------------------------------------------------------------------
@@ -55,7 +60,7 @@ def test_protected_name_refused():
 
     nk = NKCell(NKConfig(enabled=True))
     for name in ("lsass.exe", "systemd", "svchost.exe", "init", "explorer.exe"):
-        d = nk.evaluate(pid=5000, process_name=name, confidence=100, reason="x")
+        d = nk.evaluate(pid=_target_pid(), process_name=name, confidence=100, reason="x")
         assert d.action.value == "none", f"{name} aurait dû être protégé"
         assert "protégé" in d.refused_reason
 
@@ -73,7 +78,7 @@ def test_extra_protected_names():
     from biocybe.nk_cells import NKCell, NKConfig
 
     nk = NKCell(NKConfig(enabled=True, extra_protected_names=frozenset({"nginx"})))
-    d = nk.evaluate(pid=6000, process_name="nginx", confidence=100, reason="x")
+    d = nk.evaluate(pid=_target_pid(), process_name="nginx", confidence=100, reason="x")
     assert d.action.value == "none"
 
 
@@ -82,7 +87,7 @@ def test_kill_downgraded_without_allow_kill():
 
     nk = NKCell(NKConfig(enabled=True, allow_kill=False, default_action=NKAction.SUSPEND))
     d = nk.evaluate(
-        pid=7000,
+        pid=_target_pid(),
         process_name="malware.exe",
         confidence=100,
         reason="x",
@@ -98,7 +103,7 @@ def test_kill_allowed_with_opt_in():
 
     nk = NKCell(NKConfig(enabled=True, allow_kill=True))
     d = nk.evaluate(
-        pid=7001,
+        pid=_target_pid(),
         process_name="malware.exe",
         confidence=100,
         reason="x",
@@ -111,7 +116,7 @@ def test_valid_decision_suspend():
     from biocybe.nk_cells import NKAction, NKCell, NKConfig
 
     nk = NKCell(NKConfig(enabled=True))
-    d = nk.evaluate(pid=8000, process_name="malware.exe", confidence=95, reason="C2")
+    d = nk.evaluate(pid=_target_pid(), process_name="malware.exe", confidence=95, reason="C2")
     assert d.action == NKAction.SUSPEND
     assert d.refused_reason is None
 
@@ -129,7 +134,7 @@ def test_dry_run_does_not_execute():
         NKConfig(enabled=True, dry_run=True),
         audit_fn=lambda *a, **k: audit_calls.append((a, k)),
     )
-    d = nk.evaluate(pid=8001, process_name="malware.exe", confidence=100, reason="x")
+    d = nk.evaluate(pid=_target_pid(), process_name="malware.exe", confidence=100, reason="x")
 
     with patch("psutil.Process") as mock_proc:
         d = nk.respond(d)
@@ -145,7 +150,7 @@ def test_real_suspend_calls_psutil():
     from biocybe.nk_cells import NKCell, NKConfig
 
     nk = NKCell(NKConfig(enabled=True, dry_run=False))
-    d = nk.evaluate(pid=8002, process_name="malware.exe", confidence=100, reason="x")
+    d = nk.evaluate(pid=_target_pid(), process_name="malware.exe", confidence=100, reason="x")
 
     fake_proc = MagicMock()
     fake_proc.name.return_value = "malware.exe"
@@ -160,7 +165,7 @@ def test_real_kill_calls_psutil_kill():
 
     nk = NKCell(NKConfig(enabled=True, dry_run=False, allow_kill=True))
     d = nk.evaluate(
-        pid=8003,
+        pid=_target_pid(),
         process_name="malware.exe",
         confidence=100,
         reason="x",
@@ -179,7 +184,7 @@ def test_pid_recycling_refused():
     from biocybe.nk_cells import NKCell, NKConfig
 
     nk = NKCell(NKConfig(enabled=True, dry_run=False))
-    d = nk.evaluate(pid=8004, process_name="malware.exe", confidence=100, reason="x")
+    d = nk.evaluate(pid=_target_pid(), process_name="malware.exe", confidence=100, reason="x")
 
     fake_proc = MagicMock()
     fake_proc.name.return_value = "innocent.exe"  # PID recyclé !
@@ -196,8 +201,8 @@ def test_no_such_process_handled():
     from biocybe.nk_cells import NKCell, NKConfig
 
     nk = NKCell(NKConfig(enabled=True, dry_run=False))
-    d = nk.evaluate(pid=8005, process_name="malware.exe", confidence=100, reason="x")
-    with patch("psutil.Process", side_effect=psutil.NoSuchProcess(8005)):
+    d = nk.evaluate(pid=_target_pid(), process_name="malware.exe", confidence=100, reason="x")
+    with patch("psutil.Process", side_effect=psutil.NoSuchProcess(d.pid)):
         d = nk.respond(d)
     assert d.executed is False
     assert "déjà terminé" in d.error
@@ -209,8 +214,8 @@ def test_access_denied_handled():
     from biocybe.nk_cells import NKCell, NKConfig
 
     nk = NKCell(NKConfig(enabled=True, dry_run=False))
-    d = nk.evaluate(pid=8006, process_name="malware.exe", confidence=100, reason="x")
-    with patch("psutil.Process", side_effect=psutil.AccessDenied(8006)):
+    d = nk.evaluate(pid=_target_pid(), process_name="malware.exe", confidence=100, reason="x")
+    with patch("psutil.Process", side_effect=psutil.AccessDenied(d.pid)):
         d = nk.respond(d)
     assert d.executed is False
     assert "access denied" in d.error
@@ -223,11 +228,15 @@ def test_rate_limit():
     fake_proc = MagicMock()
     fake_proc.name.return_value = "malware.exe"
 
+    first_pid = _target_pid()
     executed = 0
     rate_limited = 0
     with patch("psutil.Process", return_value=fake_proc):
         for i in range(5):
-            d = nk.evaluate(pid=9000 + i, process_name="malware.exe", confidence=100, reason="x")
+            d = nk.evaluate(
+                pid=first_pid + i, process_name="malware.exe", confidence=100, reason="x"
+            )
+            assert d.refused_reason is None
             d = nk.respond(d)
             if d.executed:
                 executed += 1
@@ -272,7 +281,7 @@ def test_cli_nk_respond_dry_run_default(monkeypatch, capsys):
     fake_proc = MagicMock()
     fake_proc.name.return_value = "evil.exe"
     with patch("psutil.Process", return_value=fake_proc):
-        exit_code = main(["nk", "respond", "--pid", "12345", "--confidence", "100"])
+        exit_code = main(["nk", "respond", "--pid", str(_target_pid()), "--confidence", "100"])
     out = capsys.readouterr().out
     assert exit_code == 0
     assert "DRY-RUN" in out

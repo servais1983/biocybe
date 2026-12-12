@@ -10,16 +10,17 @@ import os
 import pickle
 import random
 from collections import deque
-from typing import Any
+from importlib import import_module
+from types import ModuleType
 
 import yaml
 
 # numpy n'est pas une dépendance du cœur (extra [ml]) : import guardé pour
 # que `import biocybe.learning.reinforcement_learning` ne crashe pas sur
 # une install minimale (cf. tests/test_smoke.py). Requis seulement à l'usage.
-np: Any
+np: ModuleType | None
 try:
-    import numpy as np
+    np = import_module("numpy")
 except ImportError:  # pragma: no cover - dépend de l'environnement
     np = None
 

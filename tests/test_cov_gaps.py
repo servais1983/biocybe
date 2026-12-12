@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -93,15 +94,21 @@ def test_log_handlers_without_file(monkeypatch, tmp_path):
     configure_logging(force=False)
 
 
-def test_injection_root_branch_and_idle_stop(monkeypatch):
-    from biocybe.injection_monitor import InjectionMonitor
+def test_injection_root_branch_and_idle_stop(monkeypatch, tmp_path):
+    from biocybe import injection_monitor as monitor
 
-    mon = InjectionMonitor(interval=2)
-    mon.scanner.scan_all = lambda exclude=None: []
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    assert mon.start() is True
-    mon.stop(timeout=2)
-    InjectionMonitor().stop()
+    # Simuler Linux dans ce module uniquement, y compris sur Windows sans geteuid.
+    monkeypatch.setattr(monitor, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(monitor, "os", SimpleNamespace(geteuid=lambda: 0, getpid=os.getpid))
+    scanner = monitor.InjectionScanner(proc_root=tmp_path)
+    mon = monitor.InjectionMonitor(scanner, interval=2)
+    try:
+        assert mon.start() is True
+        assert mon.active_source == "procfs"
+    finally:
+        mon.stop(timeout=2)
+    assert mon._thread is not None and not mon._thread.is_alive()
+    monitor.InjectionMonitor().stop()
 
 
 def test_metrics_non_dict_sources_and_idle_stop():
