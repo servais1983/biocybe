@@ -141,8 +141,15 @@ jobs:
         continue-on-error: true  # remonté en warning ; à passer en failure une fois la baseline propre
       - name: Audit installed environment (core uniquement)
         run: |
-          pip install -e .
-          pip-audit --strict --desc
+          # Isoler les dépendances de BioCybe de celles de l'outil d'audit.
+          python -m venv "$RUNNER_TEMP/biocybe-core"
+          py="$RUNNER_TEMP/biocybe-core/bin/python"
+          "$py" -m pip install .
+          "$py" -m pip check
+          # Le projet local est absent de PyPI. Conserver toutes ses dépendances transitives.
+          "$py" -m pip freeze --exclude biocybe > "$RUNNER_TEMP/core-installed.txt"
+          test -s "$RUNNER_TEMP/core-installed.txt"
+          pip-audit --strict --desc -r "$RUNNER_TEMP/core-installed.txt"
         continue-on-error: true
 
   # ---------- Build Docker image ----------
