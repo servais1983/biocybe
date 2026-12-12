@@ -249,7 +249,11 @@ jobs:
               and any($refs[]; startswith("pkg:pypi/biocybe@"))
               and any($refs[]; startswith("pkg:pypi/yara-python@"))
           ' sbom-spdx.json
-          jq -e '[.packages[].name] as $names | (["glibc","tini","libmagic","python-3.12-base"] - $names) == []' sbom-spdx.json
+          jq -e '
+            [.packages[].name] as $names
+            | (["tini","libmagic","python-3.12-base","sqlite-libs"] - $names) == []
+              and any($names[]; test("^glibc(-[0-9]+[.][0-9]+)?$"))
+          ' sbom-spdx.json
 
       # Les deux rapports complets sont archivés avant de vérifier le seuil de gravité.
       - name: Grype — cœur
