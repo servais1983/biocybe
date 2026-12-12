@@ -38,11 +38,12 @@ def build_formatter() -> logging.Formatter:
     if log_format_name() == "json":
         from pythonjsonlogger.json import JsonFormatter
 
-        return JsonFormatter(
+        formatter: logging.Formatter = JsonFormatter(
             "%(asctime)s %(name)s %(levelname)s %(message)s",
             rename_fields={"asctime": "timestamp", "levelname": "level", "name": "logger"},
             timestamp=True,
         )
+        return formatter
     return logging.Formatter(_TEXT_FORMAT)
 
 

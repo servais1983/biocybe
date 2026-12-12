@@ -68,7 +68,10 @@ def _install(monkeypatch, *, cpu=10.0, freq=True, disk_io=True, net_io=True, pid
     monkeypatch.setattr(mac.psutil, "cpu_percent", lambda interval=None: cpu)
     monkeypatch.setattr(mac.psutil, "cpu_count", lambda: 2)
     monkeypatch.setattr(
-        mac.psutil, "cpu_freq", lambda: SimpleNamespace(current=1000) if freq else None
+        mac.psutil,
+        "cpu_freq",
+        lambda: SimpleNamespace(current=1000) if freq else None,
+        raising=False,
     )
     monkeypatch.setattr(
         mac.psutil,
@@ -82,6 +85,25 @@ def _install(monkeypatch, *, cpu=10.0, freq=True, disk_io=True, net_io=True, pid
     monkeypatch.setattr(mac.psutil, "net_connections", lambda: conns if conns is not None else [])
     monkeypatch.setattr(mac.psutil, "pids", lambda: pids if pids is not None else [])
     monkeypatch.setattr(mac.psutil, "Process", _Proc)
+
+
+def test_optional_metrics_unavailable(monkeypatch):
+    _install(monkeypatch)
+    monkeypatch.delattr(mac.psutil, "cpu_freq")
+    partial = SystemMonitor().collect_system_metrics()
+    assert partial["cpu"]["freq"] is None
+    assert partial["network"]["connections"] == 0
+
+    def denied():
+        raise psutil.AccessDenied(0)
+
+    monkeypatch.setattr(mac.psutil, "cpu_freq", denied, raising=False)
+    monkeypatch.setattr(mac.psutil, "net_connections", denied)
+    restricted = SystemMonitor().collect_system_metrics()
+    assert restricted["cpu"]["freq"] is None
+    assert restricted["network"]["connections"] is None
+    assert restricted["memory"]["total"] == 100
+    assert restricted["cpu"]["percent"] == 10.0
 
 
 def test_monitor_metrics_processes_and_files(tmp_path, monkeypatch):
@@ -130,6 +152,7 @@ def test_monitor_metrics_processes_and_files(tmp_path, monkeypatch):
     )
     mon = SystemMonitor()
     metrics = mon.collect_system_metrics()
+    assert metrics["cpu"]["freq"] == 1000
     assert metrics["processes"]["count"] == 6
     mon.last_scan = datetime.now() - timedelta(days=1)
     procs = mon.scan_processes()
