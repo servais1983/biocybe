@@ -48,8 +48,48 @@ docker build -t biocybe:latest .
 docker build --build-arg BIOCYBE_EXTRAS=web -t biocybe:web .
 ```
 
-L'image est multi-stage, non-root (uid 10001), avec tini en PID 1, le
-cache YARA précompilé (démarrage ~200 ms) et des labels OCI de provenance.
+Les deux profils utilisent la même base Wolfi et Python 3.15.3 au minimum. La référence
+de l’image de base est épinglée par son empreinte dans le Dockerfile. Les
+paquets système sont mis à jour à la construction. Pour reprendre les correctifs
+sans réutiliser les anciennes couches, ajouter `--no-cache` à `docker build`.
+
+Le compte `biocybe` (UID et GID 10001) lance le programme avec Tini.
+Les outils de compilation et le gestionnaire pip restent dans le constructeur.
+Le code du programme appartient à root. Le dossier de données et les volumes
+`db`, `logs` et `quarantine` restent accessibles au compte du service.
+Le cache YARA est préparé sous cette même identité.
+
+La CI vérifie les modules natifs, les permissions et la régénération avec
+un système de fichiers en lecture seule. Elle contrôle l’inventaire du cœur
+et analyse les deux images avec Grype. L’artefact `supply-chain-<sha>`
+contient les inventaires SPDX et CycloneDX du cœur, ainsi que les rapports
+`core.sarif` et `web.sarif`. Une alerte élevée ou critique fait échouer la
+validation après archivage. Les autres résultats restent visibles. Comparer
+les rapports à chaque reconstruction, car les versions des paquets et les
+avis de sécurité évoluent même à code inchangé.
+
+### Vérifier les alertes Python de l’image
+
+Grype associe certaines alertes à la version du paquet APK. Il peut les
+signaler même si un correctif est déjà présent. La CI conserve les deux
+rapports sans exclusion. Elle exécute aussi les trois tests suivants dans
+chaque image finale, sous le compte du service et sans réseau externe.
+
+| Alerte | Origine du correctif | Comportement contrôlé |
+|---|---|---|
+| CVE-2026-115559 | [Python 3.15.3](https://docs.python.org/3.15/whatsnew/changelog.html#python-3-15-3-final) | Le client IMAP interrompt la transition TLS si des données restent en attente. |
+| CVE-2026-16052 | [Python 3.15.3](https://docs.python.org/3.15/whatsnew/changelog.html#python-3-15-3-final) | Un chemin de cookie contenant un séparateur réservé est refusé. |
+| CVE-2026-19552 | [Correctif CPython 8dde46e](https://github.com/python/cpython/commit/8dde46eaa6baf5f027a7234845b20d50b509624e) | Avec une autorité de confiance fournie, le certificat local est accepté pour le nom prévu et refusé pour une autre identité. |
+
+Le Dockerfile applique le correctif TLS à la bibliothèque standard de l’image
+et recompile son cache Python. Il ne modifie pas Python sur la machine hôte.
+Retirer cette étape lorsque Wolfi livre le correctif et conserver les tests.
+Pour les rejouer sur une image construite localement, exécuter depuis le dépôt
+
+```bash
+docker run --rm -i --network none --read-only --tmpfs /tmp --cap-drop=ALL \
+  --entrypoint python biocybe:latest - < docker/check_python.py
+```
 
 ---
 

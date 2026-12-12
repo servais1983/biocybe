@@ -3443,7 +3443,7 @@ def _build_parser() -> argparse.ArgumentParser:
     block_apply.add_argument(
         "--hosts-path",
         default=None,
-        help="Override du fichier hosts (defaut: /etc/hosts ou %SystemRoot%\\System32\\drivers\\etc\\hosts)",
+        help="Override du fichier hosts (defaut: /etc/hosts ou %%SystemRoot%%\\System32\\drivers\\etc\\hosts)",
     )
     block_apply.add_argument(
         "--yes",
