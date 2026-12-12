@@ -356,6 +356,7 @@ regeneration:
 inflammation:
   enabled: true
   store_path: "db/incidents/incidents.jsonl"
+  record_updates: false      # DFIR, conserver aussi les signaux sans changement de gravité
   local_threshold: 50         # niveau d'ouverture d'un incident local
   systemic_threshold: 120     # niveau de reponse systemique (CRITICAL)
   resolve_threshold: 10       # hysteresis : resolution sous ce niveau
@@ -386,7 +387,7 @@ inflammation:
 #   biocybe procmon scan    # evalue les processus en cours (exit 1 si match)
 procmon:
   enabled: false            # true OU flag CLI --procmon
-  source: auto              # auto | netlink (Linux, noyau, root) | sysmon (Windows,
+  source: auto              # auto | ebpf (Linux, BCC) | netlink (Linux, noyau, root) | sysmon (Windows,
                             # Event ID 1) | poll (psutil). auto = temps reel si dispo,
                             # sinon polling (avertissement explicite dans les logs)
   interval: 2               # polling (s), mode poll seulement : un process plus

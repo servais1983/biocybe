@@ -74,6 +74,7 @@ STATUS_MERGED = "merged"
 TRANSITION_OPENED = "opened"
 TRANSITION_ESCALATED = "escalated"
 TRANSITION_RESOLVED = "resolved"
+TRANSITION_UPDATED = "updated"
 
 # Préfixe des entités d'agrégation (ne servent PAS à relier des incidents,
 # sinon tout signal de l'hôte fusionnerait tout en un seul incident).
@@ -335,6 +336,7 @@ class InflammationConfig:
     max_entities: int = 10_000
     max_signals_per_incident: int = 500
     max_closed_incidents: int = 200
+    record_updates: bool = False  # DFIR local, sans notification supplémentaire
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> InflammationConfig:
@@ -622,6 +624,8 @@ class InflammationEngine:
             incident.escalated_at = now
             self.stats["incidents_escalated"] += 1
             events.append((incident, TRANSITION_ESCALATED))
+        elif cfg.record_updates:
+            events.append((incident, TRANSITION_UPDATED))
         return incident
 
     def _inflame(
@@ -798,6 +802,9 @@ class InflammationEngine:
 
     def _emit(self, events: Iterable[tuple[Incident, str]]) -> None:
         for incident, transition in events:
+            if transition == TRANSITION_UPDATED:
+                self._persist(incident, transition)
+                continue
             level = "warning" if transition != TRANSITION_RESOLVED else "info"
             getattr(logger, level)(
                 "[INFLAMMATION] %s %s (%s, niveau %.0f, %d signaux, %s)",

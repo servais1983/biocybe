@@ -45,6 +45,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+pilot = ["flask>=3.0", "waitress>=3.0"]
+mcp = ["mcp>=1.12,<2"]
 # Capacités ML : Lymphocytes T, anomalies comportementales, XAI.
 ml = [
     "numpy>=1.24",
@@ -102,7 +104,7 @@ soc = [
 ]
 # Tout (pour devs locaux qui veulent tout tester).
 all = [
-    "biocybe[soc,dev]",
+    "biocybe[soc,dev,pilot,mcp]",
 ]
 # Héritage non intégré au pipeline. Importé seulement si on charge le module.
 xai = [
@@ -130,7 +132,7 @@ where = ["src"]
 include = ["biocybe*"]
 
 [tool.setuptools.package-data]
-"biocybe" = ["py.typed", "dashboard/assets/*.css"]
+"biocybe" = ["py.typed", "dashboard/assets/*.css", "pilot/views/*.html"]
 
 # ---- Pytest ----
 [tool.pytest.ini_options]

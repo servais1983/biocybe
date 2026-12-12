@@ -207,6 +207,27 @@ class ImmuneMemory:
         assert rec is not None
         return rec
 
+    def import_peer_hashes(
+        self, peer: str, nonce: str, issued: int, hashes: list[str], now: int
+    ) -> int:
+        """Insère les indicateurs inédits avec leur provenance, sans confirmer à la place du SOC."""
+        stamp = datetime.now().isoformat(timespec="seconds")
+        with self._lock, self._conn as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS peer_receipts (peer TEXT,nonce TEXT,issued INTEGER, PRIMARY KEY(peer,nonce))"
+            )
+            db.execute("DELETE FROM peer_receipts WHERE issued < ?", (now - 86400,))
+            result = db.execute(
+                "INSERT OR IGNORE INTO peer_receipts VALUES (?,?,?)", (peer, nonce, issued)
+            )
+            if not result.rowcount:
+                raise ValueError("Lot déjà importé")
+            return db.executemany(
+                "INSERT OR IGNORE INTO memory (indicator,indicator_type,verdict,confidence,first_seen,last_seen,source) "
+                "VALUES (?,'sha256',?,70,?,?,?)",
+                [(h, VERDICT_MALICIOUS, stamp, stamp, "peer:" + peer) for h in hashes],
+            ).rowcount
+
     def set_disposition(
         self, indicator: str, indicator_type: str, disposition: str, *, notes: str | None = None
     ) -> bool:

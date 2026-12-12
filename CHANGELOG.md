@@ -5,6 +5,20 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Supervision et investigation en pilote
+
+- `guard` signe et vérifie le moteur, la configuration et le manifeste.
+  Les copies du coffre sont contrôlées avant publication d’un instantané.
+- `exchange` partage des empreintes SHA-256 confirmées avec signature Ed25519
+  par pair, filtrage des doublons et préservation des décisions locales.
+- `fleet` ajoute une console, une démo isolée, un registre de jetons par poste,
+  le rapport HTTPS, les exports ECS, Splunk HEC et SOAR et un essai de charge.
+- Ajout des sources du service Windows x64 et de la sonde eBPF Linux facultative.
+- `dfir` reconstruit les chronologies JSON et HTML et expose trois outils MCP
+  en lecture seule. La conservation des observations intermédiaires est facultative.
+- [Guide et protocole de recette du pilote](docs/PILOT.md) avec bilan local
+  reproductible via `scripts/validate_pilot.py`.
+
 ### Régénération et validation locale
 
 - Ajout de `biocybe regen self-test` pour rejouer la capture, la détection,

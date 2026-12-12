@@ -498,7 +498,11 @@ class FileSystemWatcher:
             try:
                 from .regeneration import HealAction
 
-                results = self.regen_healer.heal(dry_run=False)
+                # En mode scellé, ne jamais restaurer les écarts hors de la rafale observée.
+                if getattr(self.regen_healer, "expected_digest", None):
+                    results = self.regen_healer.heal(dry_run=False, only_paths=window_paths)
+                else:
+                    results = self.regen_healer.heal(dry_run=False)
                 healed = sum(1 for r in results if r.action == HealAction.RESTORED)
                 self.stats.regen_healed += healed
                 logger.warning(

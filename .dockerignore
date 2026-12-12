@@ -48,3 +48,8 @@ docs/
 
 # Mémoire Claude (dev-only)
 CLAUDE.md
+
+# Fichiers confidentiels du pilote
+**/*.key
+**/agent.ini
+**/*.sqlite*

@@ -14,6 +14,23 @@ Version 0.2.0 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
 
 ---
 
+## Ouvrir la console du pilote
+
+Explorez 24 postes fictifs, filtrez les alertes et ouvrez l’enquête de
+`demo-01`. Le scénario utilise le moteur de corrélation local et une base
+temporaire. Depuis un environnement virtuel à la racine du dépôt, lancez
+la démo puis ouvrez [la console](http://127.0.0.1:8765).
+
+```bash
+python -m pip install -e ".[pilot]"
+biocybe fleet demo
+```
+
+Le [guide du pilote](docs/PILOT.md) présente les contrôles d’intégrité,
+le service Windows, la sonde Linux eBPF, l’échange signé entre pairs,
+les enquêtes locales avec MCP et les exports SOC. Il contient les mesures
+du test synthétique et la procédure de validation sur site.
+
 ## Essayer la régénération
 
 Depuis un environnement Python virtuel activé à la racine du dépôt, lancez

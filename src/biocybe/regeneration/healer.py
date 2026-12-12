@@ -179,12 +179,14 @@ class SelfHealer:
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
         max_heal_per_run: int = DEFAULT_MAX_HEAL_PER_RUN,
         audit_fn=None,
+        expected_digest: str | None = None,
     ):
         self.vault_dir = Path(vault_dir)
         self.manifest_path = Path(manifest_path)
         self.max_file_bytes = int(max_file_bytes)
         self.max_heal_per_run = int(max_heal_per_run)
         self._audit_fn = audit_fn
+        self.expected_digest = expected_digest
         self._entries: dict[str, BaselineEntry] = self._load_manifest()
 
     # ------------------------------------------------------------------
@@ -193,14 +195,21 @@ class SelfHealer:
 
     def _load_manifest(self) -> dict[str, BaselineEntry]:
         try:
-            raw = self.manifest_path.read_text(encoding="utf-8")
+            raw = self.manifest_path.read_bytes()
         except FileNotFoundError:
+            if self.expected_digest is not None:
+                raise ManifestError("Manifeste scellé manquant") from None
             return {}  # première capture
         except (OSError, UnicodeError) as exc:
             raise ManifestError(f"Manifeste illisible ({self.manifest_path})") from exc
 
+        if (
+            self.expected_digest is not None
+            and hashlib.sha256(raw).hexdigest() != self.expected_digest
+        ):
+            raise ManifestError("Le manifeste scellé a changé")
         try:
-            data = json.loads(raw)
+            data = json.loads(raw.decode("utf-8"))
             if not isinstance(data, dict) or data.get("version") != 1:
                 raise ValueError("version de manifeste non prise en charge")
             if not isinstance(data.get("entries"), list):
@@ -328,6 +337,8 @@ class SelfHealer:
 
     def baseline(self, paths: list[str | Path], *, recursive: bool = True) -> BaselineStats:
         """Capture l'état sain des fichiers donnés (fichiers ou dossiers)."""
+        if self.expected_digest is not None:
+            raise ManifestError("Capture interdite sur une référence scellée")
         stats = BaselineStats()
         for raw in paths:
             p = Path(raw)
@@ -434,6 +445,8 @@ class SelfHealer:
         En dry-run (défaut), décrit ce qui serait restauré sans agir.
         Vérifie que le contenu restauré matche la baseline (intégrité).
         """
+        if self.expected_digest is not None and self._load_manifest() != self._entries:
+            raise ManifestError("La référence en mémoire diffère du scellé")
         results: list[HealResult] = []
         drift = self.detect_drift()
         if only_paths:
@@ -499,6 +512,8 @@ class SelfHealer:
         tmp: str | None = None
         target = Path(entry.path)
         try:
+            if target.is_symlink() or target.resolve() != target:
+                raise OSError("Chemin de restauration redirigé")
             target.parent.mkdir(parents=True, exist_ok=True)
             # Restauration atomique
             fd, tmp = tempfile.mkstemp(prefix=".heal-", dir=str(target.parent))

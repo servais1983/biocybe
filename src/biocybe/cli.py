@@ -1101,7 +1101,7 @@ def _build_immune_memory_from_config(config: dict):
         return None
 
 
-def _build_self_healer_from_config(config: dict):
+def _build_self_healer_from_config(config: dict, *, expected_digest: str | None = None):
     """Construit un SelfHealer depuis config.regeneration, ou None si désactivé.
 
     Retourne (healer, auto_heal, burst_threshold, burst_window) ou None.
@@ -1113,6 +1113,7 @@ def _build_self_healer_from_config(config: dict):
         from .regeneration import SelfHealer
 
         healer = SelfHealer(
+            expected_digest=expected_digest,
             vault_dir=regen_cfg.get("vault", "db/regeneration/vault"),
             manifest_path=regen_cfg.get("manifest", "db/regeneration/baseline.json"),
         )
@@ -1687,9 +1688,11 @@ def cmd_swarm_status(args: argparse.Namespace) -> int:
 
 
 def _make_healer(args):
+    from .pilot.guard import enforced
     from .regeneration import ManifestError, SelfHealer
 
-    healer = SelfHealer(vault_dir=args.vault, manifest_path=args.manifest)
+    pin = enforced(Path(args.config), Path(args.manifest), Path(args.vault), full=False)
+    healer = SelfHealer(vault_dir=args.vault, manifest_path=args.manifest, expected_digest=pin)
     if args.regen_command in {"verify", "drift", "heal"} and not healer.stats()["baseline_total"]:
         raise ManifestError("Aucune baseline exploitable. Vérifiez le chemin du manifeste.")
     return healer
@@ -2645,9 +2648,22 @@ def cmd_daemon(args: argparse.Namespace) -> int:
     """Démarre le noyau et les cellules en continu jusqu'à Ctrl+C."""
     global _core, _running
 
+    from .pilot.guard import enforced
+
+    config_path = Path(args.config)
     config = _load_config(args.config)
     if not config:
         return 1
+    regen_settings = config.get("regeneration") or {}
+    manifest_path = Path(regen_settings.get("manifest", "db/regeneration/baseline.json"))
+    vault_path = Path(regen_settings.get("vault", "db/regeneration/vault"))
+    try:
+        pin = enforced(config_path, manifest_path, vault_path)
+        if pin is not None and config != _load_config(args.config):
+            raise ValueError("Configuration modifiée pendant la vérification")
+    except (ValueError, OSError) as exc:
+        logger.critical("Démarrage refusé : %s", exc)
+        return 2
 
     _setup_logging_from_config(config)
     _create_required_directories()
@@ -2692,7 +2708,7 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         )
 
     # Auto-régénération (anti-ransomware) — config.regeneration
-    regen_cfg = _build_self_healer_from_config(config)
+    regen_cfg = _build_self_healer_from_config(config, expected_digest=pin)
     if regen_cfg is not None:
         mode = "AUTO-HEAL" if regen_cfg["auto_heal"] else "ALERTE-SEULEMENT"
         logger.info(
@@ -2878,7 +2894,16 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         last_inflammation_tick = time.time()
         from .health import write_heartbeat
 
+        check_at = time.monotonic() + 60
         while _running:
+            if pin is not None and time.monotonic() >= check_at:
+                try:
+                    if enforced(config_path, manifest_path, vault_path, full=False) != pin:
+                        raise ValueError("Référence changée pendant le service")
+                except (ValueError, OSError) as exc:
+                    logger.critical("Arrêt sur divergence du scellé : %s", exc)
+                    return 2
+                check_at = time.monotonic() + 60
             now = time.time()
             write_heartbeat()
             if inflammation is not None and now - last_inflammation_tick >= 10:
@@ -3008,10 +3033,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--procmon-source",
-        choices=["auto", "poll", "netlink", "sysmon"],
+        choices=["auto", "poll", "netlink", "sysmon", "ebpf"],
         default=None,
         dest="procmon_source",
-        help="Source des événements processus : netlink (Linux, noyau, root), sysmon "
+        help="Source des événements processus : ebpf (BCC), netlink (Linux, noyau, root), sysmon "
         "(Windows, Event ID 1), poll (psutil), auto (meilleure dispo). Défaut config ou auto.",
     )
     parser.add_argument(
@@ -3801,6 +3826,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     gen_key.add_argument("--json", action="store_true")
 
+    from .pilot.commands import register
+
+    register(subparsers)
     return parser
 
 
@@ -3813,6 +3841,10 @@ def main(argv: list[str] | None = None) -> int:
         logger.setLevel(logging.DEBUG)
         logger.debug("Mode debug activé")
 
+    if hasattr(args, "pilot_action"):
+        from .pilot.commands import execute
+
+        return execute(args)
     if args.command == "scan":
         return cmd_scan(args)
     if args.command == "quarantine":

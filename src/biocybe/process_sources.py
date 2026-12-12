@@ -424,6 +424,10 @@ def build_source(kind: str, on_event: EventCallback, **kw):
     kind = (kind or "auto").lower()
     if kind == "poll":
         return None
+    if kind == "ebpf":
+        from .pilot.ebpf import ExecSource
+
+        return ExecSource(on_event)
     if kind == "netlink":
         NetlinkProcSource.check_available()
         return NetlinkProcSource(on_event)
