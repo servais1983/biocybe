@@ -48,7 +48,7 @@ docker build -t biocybe:latest .
 docker build --build-arg BIOCYBE_EXTRAS=web -t biocybe:web .
 ```
 
-Les deux profils utilisent la même base Wolfi et Python 3.12. La référence
+Les deux profils utilisent la même base Wolfi et Python 3.15. La référence
 de l’image de base est épinglée par son empreinte dans le Dockerfile. Les
 paquets système sont mis à jour à la construction. Pour reprendre les correctifs
 sans réutiliser les anciennes couches, ajouter `--no-cache` à `docker build`.

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # BioCybe — Linux x86_64. Utiliser BIOCYBE_EXTRAS=web pour le profil API.
 # Le constructeur et l'image finale partagent exactement le même ABI Python.
-ARG PYTHON_VERSION=3.12
+ARG PYTHON_VERSION=3.15
 FROM cgr.dev/chainguard/wolfi-base@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b AS base
 ARG PYTHON_VERSION
 USER root

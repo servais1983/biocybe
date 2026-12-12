@@ -411,6 +411,17 @@ def test_cli_netmon_scan_detects_match(tmp_path, monkeypatch, capsys):
     assert payload["records"][0]["hit"]["malware"] == "Cobalt Strike"
 
 
+def test_cli_netmon_help_displays_windows_hosts_path(capsys):
+    import pytest
+
+    from biocybe.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["netmon", "block", "apply", "--help"])
+    assert exc.value.code == 0
+    assert r"%SystemRoot%\System32\drivers\etc\hosts" in capsys.readouterr().out
+
+
 def test_cli_netmon_block_apply_requires_yes(tmp_path, monkeypatch, capsys):
     from biocybe.cli import main
 
