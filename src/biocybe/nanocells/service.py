@@ -1,0 +1,299 @@
+"""Sondes locales en lecture seule, déduplication et publication sur le moteur existant."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from ..inflammation import DangerSignal, InflammationEngine, dir_entity, file_entity
+from ..memory import ImmuneMemory
+from ..regeneration import SelfHealer
+from .profile import load, read_regular
+
+logger = logging.getLogger("biocybe.nanocells")
+
+
+def native() -> Any:
+    try:
+        import biocybe_nanocells
+    except ImportError as exc:
+        raise ValueError(
+            "Installer l'extension avec python -m pip install ./native/nanocells"
+        ) from exc
+    if getattr(biocybe_nanocells, "API_VERSION", None) != 1:
+        raise ValueError("Version de l'extension incompatible")
+    return biocybe_nanocells
+
+
+def _signal(
+    kind: str, cell: str, weight: int, entities: tuple[str, ...], summary: str, **details: Any
+) -> DangerSignal:
+    return DangerSignal(
+        kind,
+        "nano." + cell,
+        weight,
+        entities,
+        summary,
+        details=details,
+        host_factor=0,
+        observe_only=True,
+    )
+
+
+def _processes() -> list[tuple[int, str]]:
+    result = []
+    for proc in psutil.process_iter(["pid", "exe"]):
+        exe = proc.info.get("exe")
+        if exe:
+            result.append((proc.pid, os.path.normcase(exe)))
+    return result
+
+
+def _connections(pid: int, expected_path: str) -> list[str]:
+    proc = psutil.Process(pid)
+    if os.path.normcase(proc.exe()) != expected_path:
+        return []
+    query = getattr(proc, "net_connections", None) or proc.connections
+    peers = [
+        c.raddr.ip for c in query(kind="tcp") if c.status == psutil.CONN_ESTABLISHED and c.raddr
+    ]
+    return peers if proc.is_running() else []
+
+
+def _inventory() -> list[tuple[str, str]]:
+    return [
+        (name, d.version)
+        for d in metadata.distributions()
+        if (name := d.metadata["Name"]) and d.version
+    ]
+
+
+class NanoService:
+    """Un seul producteur par service. Les métriques ne contiennent aucun chemin."""
+
+    def __init__(
+        self, config: dict, engine: InflammationEngine, *,
+        memory: ImmuneMemory | None = None, healer: SelfHealer | None = None,
+    ):
+        self.interval = config.get("interval", 5)
+        if type(self.interval) is not int or not 1 <= self.interval <= 3600:
+            raise ValueError("Intervalle des nanocellules hors limites (1 à 3 600 s)")
+        self.profile = load(config)
+        self.rust = native()
+        self.engine = engine
+        self.memory = memory
+        self.healer = healer
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="biocybe.nano", daemon=True)
+        self._prior: set[tuple[str, str, str]] = set()
+        self._next_inventory = 0.0
+        self._exposures: list[DangerSignal] = []
+        self._stats = dict(scans=0, emitted=0, active=0, errors=0, limited=0, last_scan=0)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        if self._thread.is_alive():
+            logger.warning("Arrêt différé de la collecte Nano")
+
+    def snapshot(self) -> dict[str, int]:
+        return self._stats.copy()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.poll()
+            except Exception:
+                self._stats["errors"] += 1
+                logger.exception("Échec du cycle des nanocellules")
+            self._stop.wait(self.interval)
+
+    def _files(self) -> tuple[list[DangerSignal], set[str]]:
+        findings = []
+        changed = set()
+        groups = []
+        for item in self.profile["files"]:
+            path = Path(item["path"])
+            decoy = item["role"] == "decoy"
+            state = "modified"
+            try:
+                content = read_regular(path)
+            except FileNotFoundError:
+                content, state = None, "missing"
+            except (OSError, ValueError, RuntimeError):
+                content, state = None, "unavailable"
+                self._stats["errors"] += 1
+            kind, actual = self.rust.file_check(item["sha256"], decoy, content)
+            if kind == "ok":
+                continue
+            entities: tuple[str, ...] = (file_entity(path), dir_entity(path.parent))
+            if state == "unavailable":
+                kind = "reference_unavailable"
+                entities = entities[:1]
+            else:
+                groups.append((entities[1], entities[0], decoy))
+                if not decoy and state == "modified":
+                    changed.add(os.path.normcase(str(path)))
+            findings.append(
+                _signal(
+                    kind,
+                    item["role"],
+                    75 if decoy and state != "unavailable" else 50,
+                    entities,
+                    f"{item['role']} · {path.name} ({state})",
+                    state=state,
+                    path=str(path),
+                    expected_sha256=item["sha256"],
+                    observed_sha256=actual,
+                )
+            )
+        corroborated = set(self.rust.corroborated(groups))
+        for finding in findings:
+            if corroborated.intersection(finding.entities):
+                # Contexte dérivé, aucun poids supplémentaire.
+                finding.details["decoy_corroborated"] = True
+        return findings, changed
+
+    def _enrich(self, signal: DangerSignal) -> None:
+        """Consultation locale uniquement. Un pair ne peut confirmer pour le SOC."""
+        details = signal.details
+        if "expected_sha256" not in details:
+            return
+        if self.healer is not None:
+            try:
+                details["recovery"] = self.healer.recovery_status(
+                    details["path"], details["expected_sha256"]
+                )
+            except (OSError, ValueError):
+                self._stats["errors"] += 1
+                details["recovery"] = "invalid"
+        if self.memory is not None and details["observed_sha256"]:
+            try:
+                record = self.memory.recall(details["observed_sha256"], "sha256")
+                if record and record.is_confirmed_malicious:
+                    details["memory"] = "confirmed_malicious"
+                    signal.weight = 95
+                elif record and record.is_confirmed_benign:
+                    details["memory"] = "confirmed_benign"
+                elif record and (record.source or "").startswith("peer:"):
+                    details["memory"] = "peer_unreviewed"
+            except Exception:
+                self._stats["errors"] += 1
+                logger.exception("Lecture de la mémoire Nano indisponible")
+
+    def _context(self, paths: set[str]) -> list[DangerSignal]:
+        if not paths:
+            return []
+        findings = []
+        matches = self.rust.sentinel(paths, _processes())
+        self._stats["limited"] += max(0, len(matches) - 32)
+        for pid, path in matches[:32]:
+            entities = (file_entity(path),)
+            findings.append(
+                _signal(
+                    "process_path_drift",
+                    "sentinel",
+                    45,
+                    entities,
+                    "Exécutable en cours au chemin modifié",
+                    pid=pid,
+                )
+            )
+            try:
+                count = self.rust.network(_connections(pid, path))
+            except (OSError, psutil.Error):
+                self._stats["errors"] += 1
+                continue
+            if count:
+                findings.append(
+                    _signal(
+                        "drift_connection",
+                        "network",
+                        30,
+                        entities,
+                        "Connexion TCP établie hors boucle locale au chemin modifié",
+                        pid=pid,
+                        connections=count,
+                    )
+                )
+        return findings
+
+    def _packages(self, now: float) -> list[DangerSignal]:
+        rules = self.profile["advisories"]
+        if not rules or now < self._next_inventory:
+            return self._exposures
+        matches = self.rust.exposures(_inventory(), [(r["package"], r["version"]) for r in rules])
+        self._exposures = []
+        for i in matches:
+            rule = rules[i]
+            name = rule["package"]
+            self._exposures.append(
+                _signal(
+                    "package_exposure",
+                    "vulnerability",
+                    50,
+                    (f"pypi:{name}@{rule['version']}:{rule['id']}",),
+                    f"{name} {rule['version']} · {rule['id']} · correctif proposé {rule['fixed']}",
+                    **rule,
+                )
+            )
+        self._next_inventory = now + 300
+        return self._exposures
+
+    def inspect(self) -> list[DangerSignal]:
+        findings, changed = self._files()
+        for collect in (lambda: self._context(changed), lambda: self._packages(time.monotonic())):
+            try:
+                findings.extend(collect())
+            except Exception:
+                self._stats["errors"] += 1
+                logger.exception("Source de contexte Nano indisponible")
+        return findings
+
+    def poll(self) -> list[DangerSignal]:
+        findings = self.inspect()
+        emitted = []
+        seen = set()
+        for sig in findings:
+            key = (
+                sig.kind,
+                sig.entities[0],
+                str(sig.details.get("state", sig.details.get("pid", ""))),
+            )
+            if key not in self._prior and key not in seen:
+                self._enrich(sig)
+                self.engine.ingest(sig)
+                emitted.append(sig)
+            seen.add(key)
+        self._prior = seen
+        self._stats["scans"] += 1
+        self._stats["emitted"] += len(emitted)
+        self._stats["active"] = len(seen)
+        self._stats["last_scan"] = int(time.time())
+        return emitted
+
+
+def configured(
+    config: dict, engine: InflammationEngine | None, *, check: bool = False,
+    memory: ImmuneMemory | None = None, healer: SelfHealer | None = None,
+) -> NanoService | None:
+    options = config.get("nanocells", {})
+    if not isinstance(options, dict) or type(options.get("enabled", False)) is not bool:
+        raise ValueError("nanocells.enabled doit être un booléen")
+    if not check and not options.get("enabled"):
+        return None
+    if engine is None:
+        raise ValueError("Le moteur inflammatoire doit être actif")
+    if "focus_seconds" not in (config.get("inflammation") or {}):
+        engine.config.focus_seconds = 60
+    return NanoService(options, engine, memory=memory, healer=healer)

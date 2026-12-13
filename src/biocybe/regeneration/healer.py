@@ -287,6 +287,17 @@ class SelfHealer:
                 return "corrupt"
         return None
 
+    def recovery_status(self, path: str, expected: str) -> str:
+        """Vérifie la copie d'une référence approuvée, sans toucher au fichier actif."""
+        entry = self._entries.get(path)
+        if entry is None:
+            return "absent"
+        if entry.sha256 != expected:
+            return "mismatch"
+        if self.expected_digest is not None and self._load_manifest() != self._entries:
+            raise ManifestError("La référence en mémoire diffère du scellé")
+        return "invalid" if self._vault_issue(entry.sha256, entry.size) else "verified"
+
     def verify(self) -> dict[str, Any]:
         """Vérifie chaque objet référencé une seule fois, sans lire les fichiers actifs."""
         groups: dict[str, list[str]] = {}

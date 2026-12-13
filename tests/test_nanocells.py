@@ -1,0 +1,264 @@
+"""Profils signés, réponse passive et intégration des observations locales."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import yaml
+
+from biocybe import cli
+from biocybe.inflammation import (
+    DangerSignal,
+    IncidentStore,
+    InflammationConfig,
+    InflammationEngine,
+)
+from biocybe.metrics_daemon import DaemonMetricsServer
+from biocybe.nanocells import profile, service
+from biocybe.pilot import dfir, fleet, trust
+
+
+@pytest.fixture
+def prepared(tmp_path):
+    root = tmp_path.resolve()
+    target, decoy = root / "example", root / "decoy.txt"
+    target.write_bytes(b"baseline")
+    draft, output = root / "draft.json", root / "signed.json"
+    publisher = trust.generate(root / "issuer")["public"]
+    profile.prepare([target], [decoy], None, draft)
+    manifest = profile.approve(draft, root / "issuer/private.key", output)
+    return {**manifest, "publisher": publisher, "enabled": True}, target, decoy
+
+
+def test_signature_hash_and_domain_are_independent(prepared):
+    config, target, _ = prepared
+    body = profile.load(config)
+    assert body["files"][0]["sha256"] == trust.digest(target.read_bytes())
+    path = Path(config["profile"])
+    envelope = json.loads(path.read_bytes())
+    envelope["body"]["files"][0]["role"] = "decoy"
+    path.write_bytes(trust.encode(envelope))
+    with pytest.raises(ValueError, match="approuvée"):
+        profile.load(config)
+    config["sha256"] = trust.digest(path.read_bytes())
+    with pytest.raises(ValueError, match="Signature"):
+        profile.load(config)
+    path.write_bytes(
+        trust.encode(trust.signed(target.parent / "issuer/private.key", "biocybe.engine", body))
+    )
+    config["sha256"] = trust.digest(path.read_bytes())
+    with pytest.raises(ValueError, match="Domaine"):
+        profile.load(config)
+
+
+def test_refuses_existing_decoy_and_duplicate_paths(tmp_path):
+    root = tmp_path.resolve()
+    target = root / "untouched"
+    target.write_text("before")
+    out = root / "new.json"
+    with pytest.raises(ValueError):
+        profile.prepare([], [root / "first", target], None, out)
+    assert not (root / "first").exists()
+    with pytest.raises(ValueError):
+        profile.prepare([target], [target], None, out)
+    with pytest.raises(ValueError):
+        profile.prepare([], [], None, out)
+    with pytest.raises(ValueError):
+        profile.read_regular(target, 1)
+    assert not out.exists() and target.read_text() == "before"
+
+
+@pytest.mark.parametrize(
+    "bad_path", ["relative", "../other", "/tmp/../other", "//host/share", "/file\n"]
+)
+def test_profile_rejects_nonlocal_or_ambiguous_path(bad_path):
+    with pytest.raises(ValueError):
+        profile.validate(
+            {"files": [{"role": "decoy", "sha256": "0" * 64, "path": bad_path}], "advisories": []}
+        )
+
+
+def test_optional_or_invalid_profile(tmp_path):
+    assert service.configured({}, None) is None
+    assert service.configured({"nanocells": {"enabled": False}}, None) is None
+    with pytest.raises(ValueError):
+        service.configured({"nanocells": {"enabled": "false"}}, None)
+    with pytest.raises(ValueError, match="inflammatoire"):
+        service.configured({"nanocells": {"enabled": True}}, None)
+    with pytest.raises(ValueError, match="Intervalle"):
+        service.NanoService({"interval": False}, InflammationEngine())
+    assert cli.main(["-c", str(tmp_path / "absent"), "nano", "check"]) == 2
+    assert cli.main(["nano", "self-test", "--cycles", "0"]) == 2
+
+
+def test_precursor_cannot_enable_nk_after_truncation_or_merge(tmp_path, monkeypatch):
+    nk = Mock()
+    monkeypatch.setattr(cli, "_build_nk_cell_from_config", lambda c: nk)
+    engine = cli._build_inflammation_from_config(
+        {
+            "inflammation": {
+                "store_path": str(tmp_path / "events"),
+                "nk_on_systemic": True,
+                "max_signals_per_incident": 1,
+            }
+        },
+        None,
+    )
+    earlier = engine.ingest(DangerSignal("first", "a", 50, ("pid:4",), host_factor=0))
+    assert (
+        engine.ingest(
+            DangerSignal(
+                "nano", "nano.integrity", 30, ("file:b",), observe_only=True, host_factor=0
+            )
+        )
+        is None
+    )
+    other = engine.ingest(DangerSignal("second", "b", 50, ("file:b",), host_factor=0))
+    assert other.observe_only and other.signals[0].kind == "second"
+    engine.config.max_signals_per_incident = 10
+    merged = engine.ingest(DangerSignal("linked", "c", 85, ("pid:4", "file:b"), host_factor=0))
+    assert merged is earlier and merged.observe_only and len(merged.kinds) >= 2
+    assert merged.severity == "systemic" and engine.host_level == 0
+    nk.evaluate.assert_not_called()
+    nk.respond.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("duration", "cap", "times", "expected"),
+    [(10, 2, [1, 2, 3], 2), (10, 10, [1, 10, 11], 1), (0, 10, [1, 2], 0)],
+)
+def test_focus_is_time_and_count_bounded_without_callbacks(
+    tmp_path, duration, cap, times, expected
+):
+    now = [100.0]
+    path = tmp_path / "journal.jsonl"
+    engine = InflammationEngine(
+        InflammationConfig(focus_seconds=duration, focus_max_updates=cap),
+        clock=lambda: now[0],
+        store=IncidentStore(path),
+    )
+    cb = Mock()
+    engine.subscribe(cb)
+    incident = engine.ingest(
+        DangerSignal("decoy_tamper", "nano.decoy", 70, ("file:a",), observe_only=True)
+    )
+    for delta in times:
+        now[0] = 100.0 + delta
+        engine.ingest(DangerSignal("extra", "source", 1, ("file:a",)))
+    assert cb.call_count == 1
+    assert len(path.read_bytes().splitlines()) == expected + 1
+    assert engine.snapshot()["focus_updates"] == expected
+    assert engine.snapshot()["focus_active"] == 0
+    assert dfir.Journal(path).timeline(incident.incident_id)["signals"] == expected + 1
+
+
+def test_isolated_native_exercise(capsys):
+    pytest.importorskip("biocybe_nanocells")
+    assert cli.main(["nano", "self-test"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert all(payload["checks"].values()) and payload["metrics"]["emitted"] == 3
+
+
+def test_native_cli_rearm_and_symlink(prepared, capsys):
+    pytest.importorskip("biocybe_nanocells")
+    config, target, decoy = prepared
+    settings = target.parent / "nano.yaml"
+    settings.write_text(yaml.safe_dump({"nanocells": config}), encoding="utf-8")
+    args = ["-c", str(settings), "nano", "check"]
+    assert cli.main(args) == 0
+    engine = InflammationEngine()
+    monitor = service.configured({"nanocells": config}, engine)
+    initial = decoy.read_bytes()
+    decoy.unlink()
+    assert cli.main(args) == 1
+    assert monitor.poll()[0].details["state"] == "missing"
+    assert monitor.poll() == []
+    decoy.write_bytes(initial)
+    assert monitor.poll() == []
+    decoy.unlink()
+    assert monitor.poll()[0].kind == "decoy_tamper"
+    if os.name != "nt":
+        decoy.symlink_to(target)
+        event = monitor.poll()[0]
+        assert event.kind == "reference_unavailable" and event.details["observed_sha256"] is None
+    assert target.read_bytes() == b"baseline"
+    assert "baseline" not in capsys.readouterr().out
+
+
+def test_selective_process_and_network_context(prepared, monkeypatch):
+    pytest.importorskip("biocybe_nanocells")
+    config, target, decoy = prepared
+    path = os.path.normcase(str(target))
+    unrelated = os.path.normcase(str(decoy))
+    processes = Mock(return_value=[(34, path), (35, unrelated)])
+    connections = Mock(return_value=["::1", "192.0.2.1"])
+    monkeypatch.setattr(service, "_processes", processes)
+    monkeypatch.setattr(service, "_connections", connections)
+    engine = InflammationEngine()
+    monitor = service.NanoService(config, engine)
+    assert monitor.poll() == []
+    processes.assert_not_called()
+    target.write_bytes(b"change")
+    signals = monitor.poll()
+    assert [s.kind for s in signals] == [
+        "integrity_change",
+        "process_path_drift",
+        "drift_connection",
+    ]
+    connections.assert_called_once_with(34, path)
+    assert signals[-1].details == {"pid": 34, "connections": 1}
+    incident = engine.open_incidents()[0]
+    assert incident.observe_only and incident.pids == []
+    assert "192.0.2.1" not in json.dumps(incident.to_dict())
+    assert monitor.poll() == []
+    connections.side_effect = PermissionError()
+    assert monitor.poll() == [] and monitor.snapshot()["errors"] == 1
+
+
+def test_signed_inventory_exact_versions_and_cache(tmp_path, monkeypatch):
+    pytest.importorskip("biocybe_nanocells")
+    root = tmp_path.resolve()
+    public = trust.generate(root / "keys")["public"]
+    rules, draft, out = root / "rules.json", root / "draft", root / "profile"
+    rule = {"package": "Demo_project", "id": "LAB-01", "version": "1.0", "fixed": "1.1"}
+    rules.write_bytes(trust.encode([rule, {**rule, "version": "1.00"}]))
+    profile.prepare([], [], rules, draft)
+    config = profile.approve(draft, root / "keys/private.key", out)
+    inventory = Mock(return_value=[("demo-project", "1.0")])
+    monkeypatch.setattr(service, "_inventory", inventory)
+    monitor = service.NanoService({**config, "publisher": public}, InflammationEngine())
+    assert [s.details for s in monitor.poll()] == [rule]
+    assert not monitor.poll() and inventory.call_count == 1
+    inventory.return_value = [("demo-project", "1.1")]
+    assert monitor._packages(time.monotonic() + 301) == []
+    with pytest.raises(ValueError):
+        profile.validate({"files": [], "advisories": [rule, rule]})
+
+
+def test_real_worker_journal_fleet_and_metrics(prepared):
+    pytest.importorskip("biocybe_nanocells")
+    config, target, decoy = prepared
+    path = target.parent / "events"
+    engine = InflammationEngine(store=IncidentStore(path))
+    monitor = service.NanoService({**config, "interval": 1}, engine)
+    decoy.write_bytes(b"confidential detail")
+    monitor.start()
+    try:
+        until = time.monotonic() + 5
+        while not monitor.snapshot()["scans"] and time.monotonic() < until:
+            time.sleep(0.02)
+    finally:
+        monitor.stop()
+    assert not monitor._thread.is_alive()
+    summary = fleet.local_report(path, target.parent / "heartbeat")
+    assert summary["alerts"][0]["kind"] == "decoy_tamper"
+    assert str(decoy) not in json.dumps(summary)
+    assert "confidential detail" not in path.read_text(encoding="utf-8")
+    prom = DaemonMetricsServer(nano_fn=monitor.snapshot)
+    readings = {m.name: m.samples[0].value for m in prom.build_collector().collect()}
+    assert readings["biocybe_nano_active"] == 1 and readings["biocybe_nano_emitted"] == 1

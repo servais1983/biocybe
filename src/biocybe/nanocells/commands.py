@@ -1,0 +1,128 @@
+"""Gestion du profil Nano et exercice isolé."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+
+def register(parsers: Any) -> None:
+    nano = parsers.add_parser("nano", help="Nanocellules Rust en observation locale")
+    actions = nano.add_subparsers(dest="action", required=True)
+    p = actions.add_parser("prepare", help="Créer les leurres et un profil à examiner")
+    p.add_argument("--protect", type=Path, action="append", default=[])
+    p.add_argument("--decoy", type=Path, action="append", default=[])
+    p.add_argument("--advisories", type=Path, help="Avis PyPI locaux au format JSON")
+    p.add_argument("--out", type=Path, required=True)
+    p = actions.add_parser("sign", help="Signer un profil examiné avec la clé de l'éditeur")
+    p.add_argument("draft", type=Path)
+    p.add_argument("--private", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    actions.add_parser("check", help="Vérifier le profil et inspecter une fois sans publier")
+    p = actions.add_parser("self-test", help="Exercice isolé avec deux fichiers temporaires")
+    p.add_argument("--cycles", type=int, default=10, help="Cycles au repos, 1 à 10 000")
+
+
+def exercise(cycles: int) -> dict[str, Any]:
+    from ..inflammation import IncidentStore, InflammationConfig, InflammationEngine
+    from ..pilot.dfir import Journal
+    from ..pilot.trust import generate
+    from .profile import approve, prepare
+    from .service import NanoService
+
+    if not 1 <= cycles <= 10_000:
+        raise ValueError("Nombre de cycles hors limites")
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work).resolve()
+        target, decoy = root / "service.conf", root / "temoin.txt"
+        draft, profile = root / "draft.json", root / "profile.json"
+        journal = root / "journal.jsonl"
+        target.write_bytes(b"mode=pilot\n")
+        key = generate(root / "issuer")
+        prepare([target], [decoy], None, draft)
+        signed = approve(draft, root / "issuer/private.key", profile)
+        engine = InflammationEngine(
+            InflammationConfig(focus_seconds=60), store=IncidentStore(journal)
+        )
+        service = NanoService({**signed, "publisher": key["public"]}, engine)
+        start = time.perf_counter()
+        cpu = time.process_time()
+        idle = sum(len(service.poll()) for _ in range(cycles))
+        cpu_ms = (time.process_time() - cpu) * 1000
+        wall_ms = (time.perf_counter() - start) * 1000
+        decoy.write_bytes(b"changed")
+        first = service.poll()
+        target.write_bytes(b"mode=changed\n")
+        second = service.poll()
+        repeat = service.poll()
+        decoy.unlink()
+        missing = service.poll()
+        incidents = engine.open_incidents()
+        timeline = Journal(journal).timeline(incidents[0].incident_id) if incidents else {}
+        checks = {
+            "idle": idle == 0,
+            "decoy": [s.kind for s in first] == ["decoy_tamper"],
+            "integrity": len(second) == 1
+            and second[0].kind == "integrity_change"
+            and second[0].details["decoy_corroborated"],
+            "deduplicated": not repeat,
+            "deletion": len(missing) == 1 and missing[0].details["state"] == "missing",
+            "systemic": len(incidents) == 1 and incidents[0].severity == "systemic",
+            "dfir": timeline.get("signals") == 3
+            and timeline.get("missing_signals") == 0
+            and engine.snapshot()["focus_updates"] == 1,
+            "observation": target.read_bytes() == b"mode=changed\n"
+            and not decoy.exists()
+            and all(i.observe_only for i in incidents),
+        }
+        return {
+            "ok": all(checks.values()),
+            "checks": checks,
+            "metrics": service.snapshot(),
+            "idle": {"cycles": cycles, "cpu_ms": round(cpu_ms, 3), "elapsed_ms": round(wall_ms, 3)},
+        }
+
+
+def _run(args: argparse.Namespace) -> dict[str, Any]:
+    from .profile import approve, prepare
+
+    if args.action == "prepare":
+        return prepare(args.protect, args.decoy, args.advisories, args.out)
+    if args.action == "sign":
+        return approve(args.draft, args.private, args.out)
+    if args.action == "self-test":
+        return exercise(args.cycles)
+
+    from ..cli import _load_config
+    from ..inflammation import InflammationEngine
+    from .service import configured
+
+    service = configured(_load_config(args.config) or {}, InflammationEngine(), check=True)
+    if service is None:
+        raise ValueError("Profil non configuré")
+    findings = service.inspect()
+    stats = service.snapshot()
+    return {
+        "ok": not findings and not stats["errors"] and not stats["limited"],
+        "errors": stats["errors"],
+        "limited": stats["limited"],
+        "findings": [
+            {"kind": s.kind, "cell": s.source, "entities": s.entities, "details": s.details}
+            for s in findings
+        ],
+    }
+
+
+def execute(args: argparse.Namespace) -> int:
+    try:
+        result = _run(args)
+        print(json.dumps(result, ensure_ascii=False))
+        return 1 if result.get("ok") is False else 0
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError) as exc:
+        print(f"BioCybe Nano · {exc}", file=sys.stderr)
+        return 2

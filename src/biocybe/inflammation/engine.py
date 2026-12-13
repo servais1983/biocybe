@@ -131,6 +131,7 @@ class DangerSignal:
     host_factor: float | None = None
     timestamp: float | None = None
     signal_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    observe_only: bool = False
 
     def __post_init__(self) -> None:
         self.weight = max(0.0, min(100.0, float(self.weight)))
@@ -162,6 +163,7 @@ class SignalContribution:
     correlation: str  # "entity" | "temporal" | "precursor"
     habituation: float = 1.0
     tolerance: float = 1.0  # appris des incidents qualifiés (<1 FP, >1 TP)
+    observe_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -179,6 +181,7 @@ class SignalContribution:
             "mitre": list(self.mitre),
             "details": self.details,
             "correlation": self.correlation,
+            "observe_only": self.observe_only,
         }
 
 
@@ -201,6 +204,9 @@ class Incident:
     resolved_at: float | None = None
     merged_into: str | None = None
     merged_from: list[str] = field(default_factory=list)
+    observe_only: bool = False
+    focus_until: float = 0.0
+    focus_updates: int = 0
 
     # ---- dérivés -------------------------------------------------------
 
@@ -285,6 +291,9 @@ class Incident:
             "signals": [s.to_dict() for s in sigs],
             "merged_into": self.merged_into,
             "merged_from": list(self.merged_from),
+            "observe_only": self.observe_only,
+            "focus_until": self.focus_until,
+            "focus_updates": self.focus_updates,
             "explanation": self.explain(),
         }
 
@@ -337,6 +346,8 @@ class InflammationConfig:
     max_signals_per_incident: int = 500
     max_closed_incidents: int = 200
     record_updates: bool = False  # DFIR local, sans notification supplémentaire
+    focus_seconds: int = 0  # fenêtre DFIR temporaire après le premier signal Nano
+    focus_max_updates: int = 20
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> InflammationConfig:
@@ -359,6 +370,8 @@ class InflammationConfig:
             )
         if cfg.half_life_seconds <= 0:
             raise ValueError("inflammation: half_life_seconds doit être > 0")
+        if not 0 <= cfg.focus_seconds <= 600 or not 1 <= cfg.focus_max_updates <= 100:
+            raise ValueError("Fenêtre DFIR hors limites (0-600 s, 1-100 mises à jour)")
         return cfg
 
 
@@ -409,6 +422,7 @@ class InflammationEngine:
             "callback_errors": 0,
             "signals_tolerated": 0,
             "signals_reinforced": 0,
+            "focus_updates": 0,
         }
 
     # ---- API publique ---------------------------------------------------
@@ -487,6 +501,10 @@ class InflammationEngine:
                 "host_state": self._classify(self._level(self.host, now)),
                 "open_incidents": len(open_inc),
                 "open_systemic": sum(1 for i in open_inc if i.severity == LEVEL_SYSTEMIC),
+                "focus_active": sum(
+                    i.focus_until > now and i.focus_updates < self.config.focus_max_updates
+                    for i in open_inc
+                ),
                 "tracked_entities": len(self._tissues),
                 "thresholds": {
                     "local": self.config.local_threshold,
@@ -525,7 +543,12 @@ class InflammationEngine:
         for ent in signal.entities:
             contributions[ent] = self._inflame(ent, signal, tol, now)
         host_factor = cfg.default_host_factor if signal.host_factor is None else signal.host_factor
-        host_contrib = self._inflame(self.host, signal, host_factor * tol, now)
+        # À facteur nul, ne pas non plus amorcer une co-stimulation sur l'hôte.
+        host_contrib = (
+            self._inflame(self.host, signal, host_factor * tol, now)
+            if host_factor
+            else (1.0, 0.0, 1.0)
+        )
 
         # Contribution « affichée » = la plus forte sur une entité reliante,
         # sinon celle de l'hôte (signal sans entité).
@@ -596,11 +619,17 @@ class InflammationEngine:
                 correlation=correlation,
                 habituation=habit,
                 tolerance=tol,
+                observe_only=signal.observe_only,
             ),
             correlation,
         )
         if correlation == "temporal":
             incident.entities.add(self.host)
+
+        # Une seule fenêtre par incident, même en cas de rafale. Les événements
+        # intermédiaires sont persistés sans rappel des notifiers ou de la NK.
+        if incident.observe_only and cfg.focus_seconds and not incident.focus_until:
+            incident.focus_until = now + cfg.focus_seconds
 
         # 4) Niveau + sévérité
         level = self._incident_level(incident, now)
@@ -625,6 +654,10 @@ class InflammationEngine:
             self.stats["incidents_escalated"] += 1
             events.append((incident, TRANSITION_ESCALATED))
         elif cfg.record_updates:
+            events.append((incident, TRANSITION_UPDATED))
+        elif now < incident.focus_until and incident.focus_updates < cfg.focus_max_updates:
+            incident.focus_updates += 1
+            self.stats["focus_updates"] += 1
             events.append((incident, TRANSITION_UPDATED))
         return incident
 
@@ -687,6 +720,7 @@ class InflammationEngine:
             correlation="precursor",
             habituation=habit,
             tolerance=tol,
+            observe_only=signal.observe_only,
         )
         for ent in signal.entities:
             tissue = self._tissues.get(ent)
@@ -699,6 +733,8 @@ class InflammationEngine:
         if correlation == "precursor":
             contrib = SignalContribution(**{**contrib.__dict__, "correlation": "precursor"})
         incident.signals.append(contrib)
+        # Conserver la restriction même si la chronologie est tronquée.
+        incident.observe_only |= contrib.observe_only
         incident.signals.sort(key=lambda s: s.timestamp)
         incident.signals_total += 1
         if len(incident.signals) > self.config.max_signals_per_incident:
@@ -712,6 +748,10 @@ class InflammationEngine:
         incidents = sorted(incidents, key=lambda i: i.opened_at)
         keep = incidents[0]
         for other in incidents[1:]:
+            keep.observe_only |= other.observe_only
+            if other.focus_until and (not keep.focus_until or other.focus_until < keep.focus_until):
+                keep.focus_until = other.focus_until
+            keep.focus_updates += other.focus_updates
             keep.entities |= other.entities
             keep.signals.extend(other.signals)
             keep.signals.sort(key=lambda s: s.timestamp)

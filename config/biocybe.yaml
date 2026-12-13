@@ -357,6 +357,8 @@ inflammation:
   enabled: true
   store_path: "db/incidents/incidents.jsonl"
   record_updates: false      # DFIR, conserver aussi les signaux sans changement de gravité
+  focus_seconds: 60         # après le premier signal Nano, 0 pour désactiver
+  focus_max_updates: 20     # limite par incident, hors record_updates global
   local_threshold: 50         # niveau d'ouverture d'un incident local
   systemic_threshold: 120     # niveau de reponse systemique (CRITICAL)
   resolve_threshold: 10       # hysteresis : resolution sous ce niveau
@@ -425,3 +427,11 @@ injmon:
   jit_allowlist: []         # noms de runtimes JIT supplementaires
   memfd_allowlist: []       # noms de memfd legitimes (runc_cloned par defaut)
   notify_min_weight: 70
+
+# Nanocellules Rust en observation. Préparer et signer un profil selon docs/NANOCELLS.md.
+nanocells:
+  enabled: false
+  profile: "db/nano/profile.json"
+  publisher: ""            # clé publique Ed25519 hexadécimale approuvée
+  sha256: ""               # empreinte du profil signé (nano sign)
+  interval: 5              # secondes, de 1 à 3 600
