@@ -358,3 +358,109 @@ def test_vault_checks_are_read_only_and_fail_closed(prepared):
     with pytest.raises(ManifestError):
         pinned.recovery_status(str(target), expected)
     assert not target.exists()
+
+
+def test_html_exercise_readable_and_does_not_replace(tmp_path, capsys):
+    pytest.importorskip("biocybe_nanocells")
+    out = tmp_path / "demo.html"
+    args = ["nano", "self-test", "--html", str(out)]
+    assert cli.main(args) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert all(data["checks"][k] for k in ("memory", "recovery", "observation", "dfir"))
+    html = out.read_text(encoding="utf-8")
+    assert "Exercice Nano" in html and "Copie du coffre vérifiée" in html
+    assert "Empreinte malveillante confirmée localement" in html and "Fichier absent" in html
+    assert not any(s in html for s in ("mode=changed", "service.conf", "temoin.txt"))
+    assert cli.main(args) == 2
+    assert out.read_text(encoding="utf-8") == html
+
+
+def test_outgoing_alerts_and_dfir_filter_local_details(tmp_path, monkeypatch):
+    notices = Mock()
+    monkeypatch.setattr("biocybe.audit.audit", lambda *a, **k: None)
+    path = tmp_path / "events"
+    engine = cli._build_inflammation_from_config(
+        {"inflammation": {"store_path": str(path)}}, notices
+    )
+    signal = DangerSignal(
+        "decoy_tamper",
+        "nano.decoy",
+        75,
+        ("file:secret-filename",),
+        summary="secret-summary",
+        observe_only=True,
+        details={
+            "memory": "peer_unreviewed",
+            "state": "<secret-value>",
+            "path": "secret-path",
+            "recovery": ["verified"],
+            "decoy_corroborated": "not-a-bool",
+        },
+    )
+    incident = engine.ingest(signal)
+    notice = notices.notify.call_args.args[0]
+    assert "secret" not in notice.message + json.dumps(notice.payload)
+    timeline = dfir.Journal(path).timeline(incident.incident_id)
+    assert "secret" not in json.dumps(timeline)
+    (event,) = [e for e in timeline["events"] if e["type"] == "signal"]
+    assert event["nano"] == {"observe_only": True, "memory": "peer_unreviewed"}
+    assert "secret-filename" in path.read_text(encoding="utf-8")
+
+
+def test_local_confirmation_after_change_is_seen_once(prepared):
+    pytest.importorskip("biocybe_nanocells")
+    from contextlib import closing
+
+    from biocybe.memory import DISPOSITION_CONFIRMED_MALICIOUS, VERDICT_SUSPICIOUS, ImmuneMemory
+
+    config, target, _ = prepared
+    target.write_bytes(b"modified")
+    sha = trust.digest(target.read_bytes())
+    with closing(ImmuneMemory(target.parent / "memory.sqlite")) as memory:
+        monitor = service.NanoService(config, InflammationEngine(), memory=memory)
+        memory.remember(sha, indicator_type="sha256", verdict=VERDICT_SUSPICIOUS)
+        assert monitor.poll()[0].weight == 50
+        assert not monitor.poll()
+        memory.set_disposition(sha, "sha256", DISPOSITION_CONFIRMED_MALICIOUS)
+        (signal,) = monitor.poll()
+        assert signal.weight == 95 and signal.observe_only
+        assert monitor.poll() == []
+
+
+def test_persistent_drift_stays_visible_without_renewing_focus(prepared):
+    pytest.importorskip("biocybe_nanocells")
+    config, target, _ = prepared
+    now = [100.0]
+    engine = InflammationEngine(
+        InflammationConfig(focus_seconds=3, half_life_seconds=1), clock=lambda: now[0]
+    )
+    monitor = service.NanoService({**config, "interval": 2}, engine)
+    target.write_bytes(b"drift")
+    monitor.poll()
+    for _ in range(10):
+        now[0] += 2
+        assert not monitor.poll()
+        assert engine.tick() == []
+    assert engine.snapshot()["focus_active"] == 0 and engine.snapshot()["signals_received"] == 1
+    assert engine.open_incidents()[0].current_level < engine.config.resolve_threshold
+    target.write_bytes(b"baseline")
+    assert monitor.poll() == [] and monitor.snapshot()["active"] == 0
+    now[0] += 6
+    assert len(engine.tick()) == 1
+
+
+def test_configure_checks_issuer_and_separates_pilot(prepared, capsys):
+    config, target, _ = prepared
+    root = target.parent
+    trust.generate(root / "second")
+    out = root / "pilot.yaml"
+    args = ["nano", "configure", config["profile"], "--out", str(out), "--public"]
+    assert cli.main([*args, str(root / "second/public.hex")]) == 2
+    assert not out.exists()
+    assert cli.main([*args, str(root / "issuer/public.hex")]) == 0
+    data = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert profile.load(data["nanocells"]) == profile.load(config)
+    assert not data["cells"]["autoload"] and not data["inflammation"]["nk_on_systemic"]
+    assert data["inflammation"]["store_path"] == "db/nano/incidents.jsonl"
+    assert json.loads(capsys.readouterr().out)["observe_only"] is True
+    assert cli.main([*args, str(root / "issuer/public.hex")]) == 2

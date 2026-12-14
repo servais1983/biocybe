@@ -135,3 +135,32 @@ def load(config: dict) -> dict:
     if digest(data) != config["sha256"]:
         raise ValueError("Profil différent de la version approuvée")
     return validate(checked(config["publisher"], PURPOSE, json.loads(data)))
+
+
+def configure(profile: Path, public: Path, out: Path) -> dict:
+    """Crée une configuration indépendante sans changer le service installé."""
+    import yaml
+
+    raw = read_regular(profile, MAX_POLICY)
+    publisher = read_regular(public, 256).decode("ascii").strip()
+    validate(checked(publisher, PURPOSE, json.loads(raw)))
+    options = {
+        "enabled": True,
+        "profile": str(profile.absolute()),
+        "publisher": publisher,
+        "sha256": digest(raw),
+        "interval": 5,
+    }
+    config = {
+        "cells": {"autoload": False},
+        "inflammation": {
+            "enabled": True,
+            "store_path": "db/nano/incidents.jsonl",
+            "focus_seconds": 60,
+            "focus_max_updates": 20,
+            "nk_on_systemic": False,
+        },
+        "nanocells": options,
+    }
+    save_new(out, yaml.safe_dump(config, allow_unicode=True, sort_keys=False).encode())
+    return {"config": str(out), "sha256": options["sha256"], "observe_only": True}

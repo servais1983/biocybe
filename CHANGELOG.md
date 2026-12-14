@@ -5,6 +5,16 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Nanocellules en observation
+
+- Extension Rust facultative pour les leurres, l’intégrité, les processus,
+  les connexions TCP et les avis PyPI sur des versions exactes.
+- Profils signés et épinglés avec `nano prepare`, `sign`, `configure` et
+  `check`. Le pilote consulte la mémoire et vérifie les copies de récupération.
+- Fenêtre DFIR limitée par le temps et le nombre de mises à jour. Les incidents
+  avec observations Nano restent exclus de la réponse automatique NK.
+- [Exercice avec rapport HTML et paquets pour les trois systèmes](docs/NANOCELLS.md).
+
 ### Supervision et investigation en pilote
 
 - `guard` signe et vérifie le moteur, la configuration et le manifeste.

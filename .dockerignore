@@ -12,6 +12,8 @@ __pycache__/
 build/
 dist/
 .eggs/
+native/nanocells/target/
+native/nanocells/dist/
 
 # Virtual envs
 .venv/

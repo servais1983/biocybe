@@ -288,6 +288,12 @@ class NanoService:
                 emitted.append(sig)
             seen.add(key)
         self._prior = seen
+        # La décroissance seule ne signifie pas que le fichier est revenu à
+        # sa référence. Le maintien expire si le collecteur cesse de répondre.
+        if findings:
+            self.engine.renew_observations(
+                (sig.entities[0] for sig in findings), seconds=3 * self.interval
+            )
         self._stats["scans"] += 1
         self._stats["emitted"] += len(emitted)
         self._stats["active"] = len(seen)

@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
 
@@ -23,21 +24,32 @@ def register(parsers: Any) -> None:
     p.add_argument("draft", type=Path)
     p.add_argument("--private", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p = actions.add_parser(
+        "configure", help="Vérifier et épingler le profil dans un nouveau YAML de pilote"
+    )
+    p.add_argument("profile", type=Path)
+    p.add_argument("--public", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
     actions.add_parser("check", help="Vérifier le profil et inspecter une fois sans publier")
     p = actions.add_parser("self-test", help="Exercice isolé avec deux fichiers temporaires")
     p.add_argument("--cycles", type=int, default=10, help="Cycles au repos, 1 à 10 000")
+    p.add_argument(
+        "--html", type=Path, help="Conserver la chronologie de test dans un nouveau fichier"
+    )
 
 
-def exercise(cycles: int) -> dict[str, Any]:
+def exercise(cycles: int, html: Path | None = None) -> dict[str, Any]:
     from ..inflammation import IncidentStore, InflammationConfig, InflammationEngine
-    from ..pilot.dfir import Journal
-    from ..pilot.trust import generate
+    from ..memory import DISPOSITION_CONFIRMED_MALICIOUS, VERDICT_MALICIOUS, ImmuneMemory
+    from ..pilot.dfir import Journal, html_report
+    from ..pilot.trust import digest, generate
+    from ..regeneration import SelfHealer
     from .profile import approve, prepare
     from .service import NanoService
 
     if not 1 <= cycles <= 10_000:
         raise ValueError("Nombre de cycles hors limites")
-    with tempfile.TemporaryDirectory() as work:
+    with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
         root = Path(work).resolve()
         target, decoy = root / "service.conf", root / "temoin.txt"
         draft, profile = root / "draft.json", root / "profile.json"
@@ -49,7 +61,16 @@ def exercise(cycles: int) -> dict[str, Any]:
         engine = InflammationEngine(
             InflammationConfig(focus_seconds=60), store=IncidentStore(journal)
         )
-        service = NanoService({**signed, "publisher": key["public"]}, engine)
+        healer = SelfHealer(root / "vault", root / "manifest.json", audit_fn=lambda *a, **k: None)
+        healer.baseline([target])
+        memory = stack.enter_context(closing(ImmuneMemory(root / "memory.sqlite")))
+        content = b"mode=changed\n"
+        sha = digest(content)
+        memory.remember(sha, indicator_type="sha256", verdict=VERDICT_MALICIOUS)
+        memory.set_disposition(sha, "sha256", DISPOSITION_CONFIRMED_MALICIOUS)
+        service = NanoService(
+            {**signed, "publisher": key["public"]}, engine, memory=memory, healer=healer
+        )
         start = time.perf_counter()
         cpu = time.process_time()
         idle = sum(len(service.poll()) for _ in range(cycles))
@@ -57,7 +78,7 @@ def exercise(cycles: int) -> dict[str, Any]:
         wall_ms = (time.perf_counter() - start) * 1000
         decoy.write_bytes(b"changed")
         first = service.poll()
-        target.write_bytes(b"mode=changed\n")
+        target.write_bytes(content)
         second = service.poll()
         repeat = service.poll()
         decoy.unlink()
@@ -69,17 +90,22 @@ def exercise(cycles: int) -> dict[str, Any]:
             "decoy": [s.kind for s in first] == ["decoy_tamper"],
             "integrity": len(second) == 1
             and second[0].kind == "integrity_change"
-            and second[0].details["decoy_corroborated"],
+            and second[0].details.get("decoy_corroborated") is True,
+            "memory": len(second) == 1
+            and second[0].details.get("memory") == DISPOSITION_CONFIRMED_MALICIOUS,
+            "recovery": len(second) == 1 and second[0].details.get("recovery") == "verified",
             "deduplicated": not repeat,
             "deletion": len(missing) == 1 and missing[0].details["state"] == "missing",
             "systemic": len(incidents) == 1 and incidents[0].severity == "systemic",
             "dfir": timeline.get("signals") == 3
             and timeline.get("missing_signals") == 0
             and engine.snapshot()["focus_updates"] == 1,
-            "observation": target.read_bytes() == b"mode=changed\n"
+            "observation": target.read_bytes() == content
             and not decoy.exists()
             and all(i.observe_only for i in incidents),
         }
+        if html is not None and timeline:
+            html_report(timeline, html, exercise=True)
         return {
             "ok": all(checks.values()),
             "checks": checks,
@@ -95,8 +121,12 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         return prepare(args.protect, args.decoy, args.advisories, args.out)
     if args.action == "sign":
         return approve(args.draft, args.private, args.out)
+    if args.action == "configure":
+        from .profile import configure
+
+        return configure(args.profile, args.public, args.out)
     if args.action == "self-test":
-        return exercise(args.cycles)
+        return exercise(args.cycles, args.html)
 
     from ..cli import _load_config
     from ..inflammation import InflammationEngine

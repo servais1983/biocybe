@@ -207,6 +207,7 @@ class Incident:
     observe_only: bool = False
     focus_until: float = 0.0
     focus_updates: int = 0
+    observed_until: float = 0.0  # durée de validité de la dernière observation continue
 
     # ---- dérivés -------------------------------------------------------
 
@@ -445,6 +446,15 @@ class InflammationEngine:
         self._emit(events)
         return incident
 
+    def renew_observations(self, entities: Iterable[str], *, seconds: float) -> None:
+        """Maintient une alerte passive constatée à chaque cycle, sans gonfler le score."""
+        with self._lock:
+            until = self._clock() + seconds
+            for entity in entities:
+                incident = self._open.get(self._entity_index.get(entity, ""))
+                if incident is not None and incident.observe_only:
+                    incident.observed_until = max(incident.observed_until, until)
+
     def tick(self) -> list[Incident]:
         """Décroissance + résolution des incidents calmés + élagage.
 
@@ -457,7 +467,7 @@ class InflammationEngine:
             for incident in list(self._open.values()):
                 level = self._incident_level(incident, now)
                 incident.current_level = level
-                if level < self.config.resolve_threshold:
+                if level < self.config.resolve_threshold and now >= incident.observed_until:
                     incident.status = STATUS_RESOLVED
                     incident.resolved_at = now
                     incident.updated_at = now
@@ -749,6 +759,7 @@ class InflammationEngine:
         keep = incidents[0]
         for other in incidents[1:]:
             keep.observe_only |= other.observe_only
+            keep.observed_until = max(keep.observed_until, other.observed_until)
             if other.focus_until and (not keep.focus_until or other.focus_until < keep.focus_until):
                 keep.focus_until = other.focus_until
             keep.focus_updates += other.focus_updates

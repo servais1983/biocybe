@@ -878,13 +878,21 @@ def _make_incident_handler(notify_mgr, *, nk_cell, level_systemic, transition_re
                 else:
                     sev = Severity.WARNING
                 label = "SYSTÉMIQUE" if incident.severity == level_systemic else "local"
+                if incident.observe_only:
+                    summary = {k: v for k, v in summary.items() if k != "entities"}
+                    message = (
+                        f"Observation seule · {incident.signals_total} signaux. "
+                        "Consulter la chronologie DFIR sur le poste."
+                    )
+                else:
+                    message = incident.explain()
                 notify_mgr.notify(
                     Event(
                         kind=EventKind.INCIDENT,
                         severity=sev,
                         title=f"Incident {incident.incident_id} {transition} ({label}) — "
                         f"{', '.join(incident.kinds)}",
-                        message=incident.explain(),
+                        message=message,
                         source="inflammation",
                         payload=summary,
                     )
