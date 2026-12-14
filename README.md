@@ -10,9 +10,16 @@ profondeur : detecter, apprendre, neutraliser et **regenerer** apres une
 attaque. Concu comme une alternative transparente et auditable aux EDR
 commerciaux fermes, pour les SOC d'entreprise, MSSP et equipes securite.
 
-Version 0.2.0 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
+Version 0.3.0rc1 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
 
 ---
+
+## Pilote 0.3 · Immunité adaptative
+
+Le [guide du pilote](docs/ADAPTIVE.md) explique comment mesurer le comportement
+local, rapprocher les avis signés et les observations de plusieurs postes,
+exporter un dossier DFIR vérifiable et restaurer un fichier sur approbation.
+Les nouvelles mesures sont facultatives. La console reste en lecture seule.
 
 ## Essayer les nanocellules Rust
 

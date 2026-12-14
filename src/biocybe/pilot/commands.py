@@ -24,17 +24,22 @@ def register(parsers: Any) -> None:
     guard.add_parser("keygen", help="Nouvelle paire de clés Ed25519").add_argument(
         "directory", type=Path
     )
-    for action in ("seal", "verify", "snapshot"):
+    for action in ("seal", "verify", "snapshot", "plan", "restore", "rollback"):
         p = guard.add_parser(action)
         p.add_argument("--seal", type=Path, required=True)
         p.add_argument("--private" if action == "seal" else "--public", type=Path, required=True)
         p.add_argument("--manifest", type=Path, default=Path("db/regeneration/baseline.json"))
         p.add_argument("--vault", type=Path, default=Path("db/regeneration/vault"))
+        if action in ("plan", "restore", "rollback"):
+            p.add_argument("target", type=Path)
+            p.add_argument("--transaction", type=Path, required=True)
+            if action != "plan":
+                p.add_argument("--approve", required=True)
         if action == "snapshot":
             p.add_argument("destination", type=Path)
 
     exchange = actions("exchange", "Échanger des empreintes signées entre pairs connus")
-    for action in ("publish", "receive"):
+    for action in ("publish", "receive", "sync"):
         p = exchange.add_parser(action)
         p.add_argument("--db", type=Path, default=Path("db/memory/immune_memory.db"))
         p.add_argument("--node", required=True)
@@ -51,6 +56,17 @@ def register(parsers: Any) -> None:
             p.add_argument("incident")
             p.add_argument("--html", type=Path)
 
+    p = dfir.add_parser("case", help="Constituer et signer le dossier d'un incident")
+    journal(p)
+    p.add_argument("incident")
+    p.add_argument("--private", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--node")
+    p.add_argument("--fleet-db", type=Path)
+    p = dfir.add_parser("verify", help="Contrôler la signature et les pièces")
+    p.add_argument("directory", type=Path)
+    p.add_argument("--public", type=Path, required=True)
+    p.add_argument("--journal", type=Path)
     fleet = actions("fleet", "Gérer les capteurs, la console et les exports SOC")
     for action in (
         "enroll",
@@ -63,6 +79,7 @@ def register(parsers: Any) -> None:
         "ecs",
         "demo",
         "benchmark",
+        "correlate",
     ):
         p = fleet.add_parser(action)
         if action not in ("report", "benchmark", "demo"):
@@ -76,7 +93,13 @@ def register(parsers: Any) -> None:
             p.add_argument("--limit", type=int, default=100)
         if action == "ecs":
             p.add_argument("--after", type=int, default=0, help="Dernière séquence déjà exportée")
+        if action == "correlate":
+            p.add_argument("--window", type=int, default=900)
+            p.add_argument("--minimum", type=int, default=2)
         if action == "report":
+            p.add_argument(
+                "--link-files", action="store_true", help="Joindre les jetons HMAC des signaux Nano"
+            )
             journal(p)
             p.add_argument(
                 "--heartbeat",
@@ -109,7 +132,13 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
             args.url,
             args.node,
             os.getenv("BIOCYBE_AGENT_TOKEN", ""),
-            fleet.local_report(args.journal, args.heartbeat),
+            fleet.local_report(
+                args.journal,
+                args.heartbeat,
+                correlation_key=os.getenv("BIOCYBE_CORRELATION_KEY", "")
+                if args.link_files
+                else None,
+            ),
             args.ca,
         )
     if action == "demo":
@@ -123,6 +152,8 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
     if action == "revoke":
         registry.revoke(args.node)
         return {"revoked": args.node}
+    if action == "correlate":
+        return fleet.correlate(registry, args.window, args.minimum)
     if action == "list":
         return registry.overview(args.query, args.state, args.offset)
     if action == "serve":
@@ -148,6 +179,18 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
         if action == "keygen":
             return trust.generate(args.directory)
         paths = (Path(args.config), args.manifest, args.vault)
+        if action in ("plan", "restore", "rollback"):
+            from . import recovery
+
+            return recovery.run(
+                action,
+                args.target,
+                args.transaction,
+                args.seal,
+                args.public,
+                *paths,
+                approval=getattr(args, "approve", None),
+            )
         if action == "seal":
             return guard.seal(args.private, args.seal, *paths)
         if action == "snapshot":
@@ -160,10 +203,25 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
         with closing(ImmuneMemory(args.db)) as memory:
             if action == "publish":
                 return exchange.publish(memory, args.node, args.private, args.bundle)
+            if action == "sync":
+                return exchange.sync(memory, args.node, args.registry, args.bundle)
             return exchange.receive(memory, args.node, args.registry, args.bundle)
     if args.command == "dfir":
         from .dfir import Journal, html_report
 
+        if action in ("case", "verify"):
+            from . import case
+
+            if action == "verify":
+                return case.verify(args.directory, args.public, args.journal)
+            return case.build(
+                args.journal,
+                args.incident,
+                args.out,
+                args.private,
+                node=args.node,
+                fleet_db=args.fleet_db,
+            )
         if action == "mcp":
             from .assistant import build
 
@@ -199,7 +257,7 @@ def execute(args: argparse.Namespace) -> int:
         TypeError,
         KeyError,
         OverflowError,
-        RecursionError,
+        RuntimeError,
         sqlite3.Error,
     ) as exc:
         print(f"BioCybe · {exc}", file=sys.stderr)

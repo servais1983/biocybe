@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from .correlation import HEX, correlate, sightings
 from .trust import NODE, digest, encode
 
 SCHEMA = """
@@ -31,6 +32,12 @@ CREATE TABLE IF NOT EXISTS alerts(
  UNIQUE(node,event_id)
 );
 CREATE INDEX IF NOT EXISTS recent_alerts ON alerts(node,seq DESC);
+CREATE INDEX IF NOT EXISTS alert_window ON alerts(occurred DESC,seq DESC);
+CREATE TABLE IF NOT EXISTS sightings(
+ node TEXT NOT NULL, signal_id TEXT NOT NULL, occurred INTEGER NOT NULL,
+ tag TEXT NOT NULL, PRIMARY KEY(node,signal_id)
+);
+CREATE INDEX IF NOT EXISTS sighting_window ON sightings(occurred DESC,node,signal_id);
 CREATE TABLE IF NOT EXISTS deliveries(
  destination TEXT PRIMARY KEY, position INTEGER NOT NULL
 );
@@ -46,8 +53,23 @@ def valid_node(node: str) -> None:
 
 def validate(data: Any, now: int) -> None:
     expected = {"platform", "version", "observed", "health", "metrics", "alerts"}
-    if not isinstance(data, dict) or set(data) != expected:
+    if not isinstance(data, dict) or set(data) - {"sightings"} != expected:
         raise ValueError("Champs du rapport incorrects")
+    observations = data.get("sightings", [])
+    if not isinstance(observations, list) or len(observations) > 64:
+        raise ValueError("Nombre de rapprochements invalide")
+    for item in observations:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"id", "time", "tag"}
+            or not isinstance(item["id"], str)
+            or not LABEL.fullmatch(item["id"])
+            or type(item["time"]) is not int
+            or not 0 < item["time"] <= now + 60
+            or not isinstance(item["tag"], str)
+            or not HEX.fullmatch(item["tag"])
+        ):
+            raise ValueError("Observation invalide")
     for field in ("version", "platform"):
         if not isinstance(data[field], str) or not LABEL.fullmatch(data[field]):
             raise ValueError("Plateforme ou version incorrecte")
@@ -90,15 +112,21 @@ def validate(data: Any, now: int) -> None:
 
 
 class Fleet:
-    def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path: Path, *, readonly: bool = False):
         self.path = path
+        self.readonly = readonly
+        if readonly:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
 
     def connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=10)
+        if self.readonly:
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+        else:
+            db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         return db
 
@@ -152,6 +180,16 @@ class Fleet:
                 ),
             ).rowcount:
                 raise ValueError("Rapport déjà reçu, ancien ou jeton révoqué")
+            if "sightings" in data:
+                db.execute("DELETE FROM sightings WHERE occurred < ?", (now - 86400,))
+                db.executemany(
+                    "INSERT OR IGNORE INTO sightings VALUES (?,?,?,?)",
+                    [
+                        (node, s["id"], s["time"], s["tag"])
+                        for s in data["sightings"]
+                        if s["time"] >= now - 86400
+                    ],
+                )
             return db.executemany(
                 """INSERT OR IGNORE INTO alerts(node,event_id,occurred,kind,level,techniques)
                  VALUES (?,?,?,?,?,?)""",
@@ -213,7 +251,9 @@ class Fleet:
             return [{**dict(r), "techniques": json.loads(r["techniques"])} for r in rows]
 
 
-def local_report(journal: Path, heartbeat: Path) -> dict[str, Any]:
+def local_report(
+    journal: Path, heartbeat: Path, *, correlation_key: str | None = None
+) -> dict[str, Any]:
     """Rapport borné des derniers états. Aucune commande, identité ou pièce jointe."""
     from ..health import heartbeat_is_fresh
     from ..inflammation import IncidentStore
@@ -248,6 +288,8 @@ def local_report(journal: Path, heartbeat: Path) -> dict[str, Any]:
         },
         "alerts": alerts,
     }
+    if correlation_key is not None:
+        report["sightings"] = sightings(recent, correlation_key)
     validate(report, now)
     return report
 
@@ -275,6 +317,7 @@ def console_page(
             state=state,
             offset=offset,
             alerts=fleet.events(node, 20),
+            links=correlate(fleet, as_of=demo_at),
             node=node,
             now=demo_at or int(time.time()),
             utc=lambda t: (
@@ -350,6 +393,7 @@ def create_app(fleet: Fleet, admin: str) -> Any:
 
     @app.get("/v1/agents")
     @app.get("/v1/alerts")
+    @app.get("/v1/correlations")
     @app.get("/")
     def show():
         if not auth():
@@ -361,6 +405,14 @@ def create_app(fleet: Fleet, admin: str) -> Any:
             state = request.args.get("state", "")
             offset = int(request.args.get("offset", 0))
             node = request.args.get("node")
+            if request.path == "/v1/correlations":
+                return jsonify(
+                    correlate(
+                        fleet,
+                        int(request.args.get("window", 900)),
+                        int(request.args.get("minimum", 2)),
+                    )
+                )
             if request.path == "/v1/alerts":
                 return jsonify(fleet.events(node))
             data = fleet.overview(q, state, offset)
