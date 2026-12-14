@@ -14,7 +14,7 @@ résultat des tests et la provenance de l’archive. Extraire les deux paquets
 lancer les commandes suivantes.
 
 ```bash
-python -m pip install ./biocybe-0.3.0rc1-py3-none-any.whl
+python -m pip install ./biocybe-0.3.0rc2-py3-none-any.whl
 python -m pip install --no-index --find-links . biocybe-nanocells
 biocybe nano self-test --cycles 100 --html mon-exercice.html
 ```

@@ -245,6 +245,8 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
             )
         if links := report.get("fleet"):
             summary += "<h2>Rapprochements du parc sur 24 h</h2>"
+            if links.get("tenant"):
+                summary += f"<p>Client <b>{escape(links['tenant'])}</b></p>"
             if not links["matches"]:
                 summary += "<p>Aucune correspondance dans les résultats consultés.</p>"
             if links["truncated"]:

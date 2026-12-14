@@ -1,4 +1,4 @@
-# BioCybe 0.3.0rc1 · Guide du pilote
+# BioCybe 0.3.0rc2 · Guide du pilote
 
 Le pilote observe un poste et rassemble des pistes pour l’analyste. La console
 ne donne aucun ordre aux agents. Les fonctions de restauration se lancent à la
@@ -205,5 +205,5 @@ automatiquement une opération interrompue.
 4. Définir les seuils avec le SOC avant l’essai. Arrêter le pilote si une donnée
    sort du périmètre, si la restauration diverge ou si une action inattendue se
    produit. Révoquer les jetons, arrêter les tâches et appliquer le plan de
-   conservation. La haute disponibilité et l’isolation multiclient restent
-   hors du périmètre de cette version.
+   conservation. Le [guide multiclient](CONTINUITY.md) décrit le cloisonnement
+   et la reprise. La bascule automatique entre serveurs reste à valider et à développer.

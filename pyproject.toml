@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "biocybe"
-version = "0.3.0rc1"
+version = "0.3.0rc2"
 description = "Système de cyberdéfense bio-inspiré, modulaire et explicable. Alternative open-source aux EDR commerciaux."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -83,6 +83,7 @@ network = [
 ]
 # Dev : tests, lint, format, audit sécurité.
 dev = [
+    "flask>=3.0",  # Activer les tests du parc et des droits d’accès en CI
     # Dépendances requises par les tests des modules historiques et des métriques.
     "matplotlib>=3.7",
     "networkx>=3.0",

@@ -62,13 +62,21 @@ def register(parsers: Any) -> None:
     p.add_argument("--private", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--node")
-    p.add_argument("--fleet-db", type=Path)
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--fleet-db", type=Path)
+    source.add_argument("--registry", type=Path)
+    p.add_argument("--tenant")
     p = dfir.add_parser("verify", help="Contrôler la signature et les pièces")
     p.add_argument("directory", type=Path)
     p.add_argument("--public", type=Path, required=True)
     p.add_argument("--journal", type=Path)
     fleet = actions("fleet", "Gérer les capteurs, la console et les exports SOC")
     for action in (
+        "init-client",
+        "backup",
+        "verify-backup",
+        "recover",
+        "relay",
         "enroll",
         "rotate",
         "revoke",
@@ -82,12 +90,21 @@ def register(parsers: Any) -> None:
         "correlate",
     ):
         p = fleet.add_parser(action)
-        if action not in ("report", "benchmark", "demo"):
-            p.add_argument("--db", type=Path, default=Path("db/fleet.sqlite"))
-        if action in ("enroll", "rotate", "revoke", "report"):
+        if action in ("backup", "verify-backup", "recover"):
+            p.add_argument("directory", type=Path)
+            p.add_argument(
+                "--private" if action == "backup" else "--public", type=Path, required=True
+            )
+        if action not in ("report", "relay", "benchmark", "demo", "verify-backup"):
+            source = p.add_mutually_exclusive_group()
+            source.add_argument("--db", type=Path)
+            source.add_argument("--registry", type=Path, help="Registre JSON des clients")
+            if action != "serve":
+                p.add_argument("--tenant", help="Identifiant du client")
+        if action in ("enroll", "rotate", "revoke", "report", "relay"):
             p.add_argument("--node", required=True)
-        if action in ("report", "forward"):
-            p.add_argument("--url", required=True)
+        if action in ("report", "forward", "relay"):
+            p.add_argument("--url", required=action != "forward")
             p.add_argument("--ca", help="Fichier PEM de confiance")
         if action in ("forward", "ecs"):
             p.add_argument("--limit", type=int, default=100)
@@ -96,11 +113,19 @@ def register(parsers: Any) -> None:
         if action == "correlate":
             p.add_argument("--window", type=int, default=900)
             p.add_argument("--minimum", type=int, default=2)
-        if action == "report":
+        if action == "relay":
+            p.add_argument("--outbox", type=Path, required=True)
+            p.add_argument("--batches", type=int, default=16)
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument("--status", action="store_true")
+            mode.add_argument("--queue-only", action="store_true")
+            mode.add_argument("--flush-only", action="store_true")
+        if action in ("report", "relay"):
             p.add_argument(
                 "--link-files", action="store_true", help="Joindre les jetons HMAC des signaux Nano"
             )
             journal(p)
+        if action == "report":
             p.add_argument(
                 "--heartbeat",
                 type=Path,
@@ -127,6 +152,30 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
         from .benchmark import benchmark
 
         return benchmark(args.agents, args.workers)
+    if action == "relay":
+        from .relay import Relay
+
+        if (args.flush_only or args.status) and not args.outbox.is_file():
+            raise ValueError("File existante requise")
+        relay = Relay(args.outbox, args.journal, args.node, args.url)
+        if args.status:
+            return {"pending": relay.depth()}
+        staged = (
+            {}
+            if args.flush_only
+            else relay.stage(
+                os.environ.get("BIOCYBE_CORRELATION_KEY", "") if args.link_files else None
+            )
+        )
+        result = (
+            {"pending": relay.depth()}
+            if args.queue_only
+            else relay.flush(os.getenv("BIOCYBE_AGENT_TOKEN", ""), args.ca, args.batches)
+        )
+        ok = staged.get("status", "caught_up") == "caught_up" and (
+            args.queue_only or not result["pending"]
+        )
+        return {"ok": ok, **staged, **result}
     if action == "report":
         return forward.submit(
             args.url,
@@ -146,7 +195,47 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
 
         demo(args.port)
         return None
-    registry = fleet.Fleet(args.db)
+    if action in ("backup", "verify-backup", "recover"):
+        from . import backup
+        from .tenants import Directory
+
+        if action == "verify-backup":
+            return backup.verify(args.directory, args.public)
+        if bool(args.registry) != bool(args.tenant):
+            raise ValueError("Indiquer --registry et --tenant ensemble")
+        if action == "recover":
+            if not args.registry and not args.db:
+                raise ValueError("Indiquer une nouvelle base avec --db")
+            dest = Directory(args.registry).path(args.tenant) if args.registry else args.db
+            return backup.recover(args.directory, args.public, dest, args.tenant)
+        source = (
+            Directory(args.registry).open(args.tenant, readonly=True)
+            if args.registry
+            else fleet.Fleet(args.db or Path("db/fleet.sqlite"), readonly=True)
+        )
+        return backup.backup(source, args.directory, args.private)
+    if args.registry:
+        from .tenants import Directory
+
+        directory = Directory(args.registry)
+        if action == "serve":
+            fleet.serve_app(directory.app(), args.port)
+            return None
+        if not args.tenant:
+            raise ValueError("--tenant requis avec --registry")
+        if action == "init-client":
+            return directory.initialize(args.tenant)
+        if action == "forward":
+            if args.url:
+                raise ValueError("La destination est définie par le registre")
+            return directory.deliver(args.tenant, args.target, args.limit, args.ca)
+        registry = directory.open(args.tenant)
+    else:
+        if getattr(args, "tenant", None) or action == "init-client":
+            raise ValueError("--registry requis pour le mode multiclient")
+        if action == "forward" and not args.url:
+            raise ValueError("--url requis pour le mode monoclient")
+        registry = fleet.Fleet(args.db or Path("db/fleet.sqlite"))
     if action in ("enroll", "rotate"):
         return {"node": args.node, "token": registry.enroll(args.node, rotate=action == "rotate")}
     if action == "revoke":
@@ -165,7 +254,7 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
         )
     if action == "ecs":
         for row in forward.batch(registry, "", args.limit, args.after):
-            event = forward.ecs(row)
+            event = forward.ecs(row, registry.tenant)
             event["event"]["sequence"] = row["seq"]
             print(json.dumps(event))
     return None
@@ -214,6 +303,12 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
 
             if action == "verify":
                 return case.verify(args.directory, args.public, args.journal)
+            if bool(args.registry) != bool(args.tenant):
+                raise ValueError("Indiquer --registry et --tenant ensemble")
+            if args.registry:
+                from .tenants import Directory
+
+                args.fleet_db = Directory(args.registry).path(args.tenant)
             return case.build(
                 args.journal,
                 args.incident,
@@ -221,6 +316,7 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
                 args.private,
                 node=args.node,
                 fleet_db=args.fleet_db,
+                tenant=args.tenant,
             )
         if action == "mcp":
             from .assistant import build
