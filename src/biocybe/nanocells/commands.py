@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 import tempfile
 import time
@@ -30,6 +31,10 @@ def register(parsers: Any) -> None:
     p.add_argument("profile", type=Path)
     p.add_argument("--public", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p = actions.add_parser("pilot-report", help="Coût du processus et qualifications locales")
+    p.add_argument("--db", type=Path, required=True)
+    p.add_argument("--journal", type=Path, required=True)
+    p.add_argument("--days", type=int, default=14)
     actions.add_parser("check", help="Vérifier le profil et inspecter une fois sans publier")
     p = actions.add_parser("self-test", help="Exercice isolé avec deux fichiers temporaires")
     p.add_argument("--cycles", type=int, default=10, help="Cycles au repos, 1 à 10 000")
@@ -117,6 +122,10 @@ def exercise(cycles: int, html: Path | None = None) -> dict[str, Any]:
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     from .profile import approve, prepare
 
+    if args.action == "pilot-report":
+        from .measurement import report
+
+        return report(args.db, args.journal, args.days)
     if args.action == "prepare":
         return prepare(args.protect, args.decoy, args.advisories, args.out)
     if args.action == "sign":
@@ -153,6 +162,14 @@ def execute(args: argparse.Namespace) -> int:
         result = _run(args)
         print(json.dumps(result, ensure_ascii=False))
         return 1 if result.get("ok") is False else 0
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError) as exc:
+    except (
+        OSError,
+        sqlite3.Error,
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        OverflowError,
+    ) as exc:
         print(f"BioCybe Nano · {exc}", file=sys.stderr)
         return 2

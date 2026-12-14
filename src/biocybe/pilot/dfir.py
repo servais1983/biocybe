@@ -25,6 +25,7 @@ NANO_FACTS = {
     "memory": {
         "confirmed_malicious": "Empreinte malveillante confirmée localement",
         "confirmed_benign": "Empreinte bénigne confirmée localement",
+        "peer_corroborated": "Avis concordants de plusieurs clés, qualification locale en attente",
         "peer_unreviewed": "Avis transmis par un pair en attente de qualification locale",
     },
     "recovery": {
@@ -46,6 +47,16 @@ def _nano_facts(signal: dict[str, Any]) -> dict[str, Any]:
             value = details.get(field)
             if isinstance(value, str) and value in labels:
                 facts[field] = value
+        if signal["source"] == "nano.behavior" and details.get("metric") in (
+            "processes",
+            "memory_percent",
+            "sent_kib_s",
+        ):
+            fields = ("value", "threshold", "median", "samples")
+            if all(
+                type(details.get(k)) in (int, float) and 0 <= details[k] <= 10**12 for k in fields
+            ):
+                facts["behavior"] = {k: details[k] for k in ("metric", *fields)}
         if details.get("decoy_corroborated") is True:
             facts["decoy_corroborated"] = True
     return {"nano": facts}
@@ -216,10 +227,33 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
         "reference_unavailable": "Référence inaccessible",
         "process_path_drift": "Processus au chemin modifié",
         "drift_connection": "Connexion TCP hors boucle locale",
+        "behavior_surge": "Hausse persistante",
+        "nano.behavior": "Profil local",
         "package_exposure": "Version visée par un avis local",
     }
     heading = "Exercice Nano · Données de test" if exercise else "Investigation locale"
     conflicts = ", ".join(report["conflicts"]) or "Aucun"
+    summary = ""
+    if review := report.get("review"):
+        sources = escape(" · ".join(review["sources"]) or "Aucune source lisible")
+        summary = f"<h2>Périmètre</h2><p>{escape(review['start'])} → {escape(review['end'])}</p><p>{sources}</p>"
+        if review["gaps_detected"]:
+            summary += "<p><b>Lacunes ou conflits détectés.</b> Comparer les lignes avec la copie conservée avant de conclure.</p>"
+        if related := report.get("related"):
+            summary += (
+                "<p>Entités communes avec " + escape(", ".join(r["id"] for r in related)) + "</p>"
+            )
+        if links := report.get("fleet"):
+            summary += "<h2>Rapprochements du parc sur 24 h</h2>"
+            if not links["matches"]:
+                summary += "<p>Aucune correspondance dans les résultats consultés.</p>"
+            if links["truncated"]:
+                summary += "<p>Résultats partiels.</p>"
+            for match in links["matches"]:
+                label = "Même contenu" if match["basis"] == "file" else match["criterion"]
+                summary += f"<p><b>{escape(label)} · {match['hosts']} postes</b></p>"
+                for ev in match["evidence"]:
+                    summary += f"<small>{utc(ev['time'])} · {escape(ev['node'])} · {escape(ev['reference'])}</small>"
     lines = [
         f"""<!doctype html><html lang="fr"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -236,7 +270,7 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
     </style><header>BioCybe / {heading}</header><h1>{title}</h1>
     <p>Signaux retrouvés <b>{report["signals"]}</b> · Signaux manquants <b>{report["missing_signals"]}</b> ·
     Lignes incomplètes ou illisibles <b>{report["invalid_lines"]}</b> · Conflits <b>{escape(conflicts)}</b></p>
-    <p>Les rapprochements temporels ne prouvent aucun lien de causalité.</p>
+    {summary}<p>Les rapprochements temporels ne prouvent aucun lien de causalité.</p>
     <table><thead><tr><th>Heure UTC</th><th>Observation</th><th>Origine ou gravité</th><th>ATT&amp;CK</th><th>Preuve</th></tr></thead><tbody>"""
     ]
     for item in report["events"]:
@@ -248,6 +282,15 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
         if nano := item.get("nano"):
             notes = ["Observation seule"]
             notes.extend(labels[nano[k]] for k, labels in NANO_FACTS.items() if k in nano)
+            if fact := nano.get("behavior"):
+                metric = {
+                    "processes": "Processus",
+                    "memory_percent": "Mémoire (%)",
+                    "sent_kib_s": "Émission (Kio/s)",
+                }[fact["metric"]]
+                notes.append(
+                    f"{metric} {fact['value']} · médiane {fact['median']} · seuil {fact['threshold']} · {fact['samples']} mesures"
+                )
             if nano.get("decoy_corroborated"):
                 notes.append("Leurre et autre fichier touchés dans le même dossier")
             context = "<small>" + escape(" · ".join(notes)) + "</small>"

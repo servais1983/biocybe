@@ -65,6 +65,9 @@ def create_demo(root: Path) -> Any:
                 "observed": now,
                 "metrics": {"open_incidents": len(alerts)},
                 "alerts": alerts,
+                "sightings": [{"id": f"demo-signal-{i}", "time": now, "tag": "a" * 64}]
+                if i in (1, 2)
+                else [],
             },
         )
 

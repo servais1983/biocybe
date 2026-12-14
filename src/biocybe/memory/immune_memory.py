@@ -43,6 +43,13 @@ VERDICT_BENIGN = "benign"
 VERDICT_SUSPICIOUS = "suspicious"
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS peer_heads(
+    signer TEXT PRIMARY KEY, issued INTEGER NOT NULL, fingerprint TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS peer_opinions(
+    indicator TEXT NOT NULL, signer TEXT NOT NULL, issued INTEGER NOT NULL,
+    PRIMARY KEY(indicator,signer)
+);
 CREATE TABLE IF NOT EXISTS memory (
     indicator       TEXT NOT NULL,
     indicator_type  TEXT NOT NULL,
@@ -227,6 +234,41 @@ class ImmuneMemory:
                 "VALUES (?,'sha256',?,70,?,?,?)",
                 [(h, VERDICT_MALICIOUS, stamp, stamp, "peer:" + peer) for h in hashes],
             ).rowcount
+
+    def sync_opinions(self, snapshots: dict[str, tuple[int, str, list[str]]], now: int) -> dict:
+        """Remplace les avis actifs. Mémorise le dernier lot de chaque clé même après retrait."""
+        rejected = []
+        with self._lock, self._conn as db:
+            db.execute("DELETE FROM peer_opinions")
+            db.execute("DELETE FROM peer_heads WHERE issued < ?", (now - 86400,))
+            for signer, (issued, fingerprint, hashes) in snapshots.items():
+                head = db.execute(
+                    "SELECT issued, fingerprint FROM peer_heads WHERE signer=?", (signer,)
+                ).fetchone()
+                if head and (issued < head[0] or (issued == head[0] and fingerprint != head[1])):
+                    rejected.append(signer)
+                    continue
+                db.execute(
+                    "INSERT OR REPLACE INTO peer_heads VALUES (?,?,?)",
+                    (signer, issued, fingerprint),
+                )
+                db.executemany(
+                    "INSERT INTO peer_opinions VALUES (?,?,?)",
+                    ((h, signer, issued) for h in hashes),
+                )
+            count = db.execute(
+                "SELECT count(*) FROM (SELECT indicator FROM peer_opinions GROUP BY indicator HAVING count(*)>=2)"
+            ).fetchone()[0]
+        return {"corroborated": count, "rejected": rejected}
+
+    def peer_count(self, indicator: str, now: int) -> int:
+        with self._lock:
+            return int(
+                self._conn.execute(
+                    "SELECT count(*) FROM peer_opinions WHERE indicator=? AND issued BETWEEN ? AND ?",
+                    (indicator, now - 86400, now + 60),
+                ).fetchone()[0]
+            )
 
     def set_disposition(
         self, indicator: str, indicator_type: str, disposition: str, *, notes: str | None = None

@@ -435,3 +435,7 @@ nanocells:
   publisher: ""            # clé publique Ed25519 hexadécimale approuvée
   sha256: ""               # empreinte du profil signé (nano sign)
   interval: 5              # secondes, de 1 à 3 600
+  # pilot_db: "db/nano/pilot.sqlite"  # mesures uniquement sur demande
+  behavior:
+    enabled: false         # observations locales, jamais de réponse automatique
+    db: "db/nano/behavior.sqlite"

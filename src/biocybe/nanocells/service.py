@@ -15,6 +15,8 @@ import psutil
 from ..inflammation import DangerSignal, InflammationEngine, dir_entity, file_entity
 from ..memory import ImmuneMemory
 from ..regeneration import SelfHealer
+from . import behavior
+from .measurement import Meter
 from .profile import load, read_regular
 
 logger = logging.getLogger("biocybe.nanocells")
@@ -90,6 +92,11 @@ class NanoService:
         if type(self.interval) is not int or not 1 <= self.interval <= 3600:
             raise ValueError("Intervalle des nanocellules hors limites (1 à 3 600 s)")
         self.profile = load(config)
+        self.behavior = behavior.configured(config, self.interval)
+        db = config.get("pilot_db")
+        if db is not None and (not isinstance(db, str) or not db.strip()):
+            raise ValueError("Chemin de mesure du pilote invalide")
+        self.meter = Meter(Path(db)) if db else None
         self.rust = native()
         self.engine = engine
         self.memory = memory
@@ -111,7 +118,11 @@ class NanoService:
             logger.warning("Arrêt différé de la collecte Nano")
 
     def snapshot(self) -> dict[str, int]:
-        return self._stats.copy()
+        stats = self._stats.copy()
+        if self.behavior:
+            stats["behavior_samples"] = self.behavior.samples
+            stats["behavior_active"] = len(self.behavior.active)
+        return stats
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -192,6 +203,8 @@ class NanoService:
                     signal.weight = 95
                 elif record and record.is_confirmed_benign:
                     details["memory"] = "confirmed_benign"
+                elif self.memory.peer_count(details["observed_sha256"], int(time.time())) >= 2:
+                    details["memory"] = "peer_corroborated"
                 elif record and (record.source or "").startswith("peer:"):
                     details["memory"] = "peer_unreviewed"
             except Exception:
@@ -268,7 +281,27 @@ class NanoService:
         return findings
 
     def poll(self) -> list[DangerSignal]:
+        started = time.monotonic()
+        errors = self._stats["errors"]
         findings = self.inspect()
+        if self.behavior:
+            try:
+                learn = not findings and errors == self._stats["errors"]
+                for fact in self.behavior.sample(time.monotonic(), learn=learn):
+                    findings.append(
+                        _signal(
+                            "behavior_surge",
+                            "behavior",
+                            50,
+                            ("behavior:" + fact["metric"],),
+                            "Hausse persistante par rapport au profil local",
+                            **fact,
+                        )
+                    )
+            except Exception:
+                self.behavior.reset()
+                self._stats["errors"] += 1
+                logger.exception("Profil comportemental indisponible")
         emitted = []
         seen = set()
         for sig in findings:
@@ -298,6 +331,12 @@ class NanoService:
         self._stats["emitted"] += len(emitted)
         self._stats["active"] = len(seen)
         self._stats["last_scan"] = int(time.time())
+        if self.meter:
+            try:
+                self.meter.record((time.monotonic() - started) * 1000, self._stats["errors"])
+            except Exception:
+                self._stats["errors"] += 1
+                logger.exception("Mesure du pilote indisponible")
         return emitted
 
 

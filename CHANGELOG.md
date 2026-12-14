@@ -5,6 +5,14 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Pilote 0.3.0rc1
+
+- Profil local médiane et écart absolu médian, contexte DFIR et bilan de charge.
+- Synchronisation des avis signés, corrélation interpostes et console en lecture seule.
+- Dossier DFIR signé avec vérification du journal source en option.
+- Plan, approbation et retour arrière pour un fichier de référence scellé.
+- [Recette et limites du pilote](docs/ADAPTIVE.md).
+
 ### Nanocellules en observation
 
 - Extension Rust facultative pour les leurres, l’intégrité, les processus,

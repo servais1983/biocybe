@@ -16,8 +16,8 @@ def test_import_biocybe_package():
     import biocybe
 
     assert biocybe.__version__
-    # La version du package doit être alignée avec pyproject (0.2.x)
-    assert biocybe.__version__.startswith("0.2")
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{biocybe.__version__}"' in project.splitlines()
 
 
 def test_heritage_modules_import_without_heavy_deps():

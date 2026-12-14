@@ -11,6 +11,13 @@
 {% else %}{% set labels={'ok':'En ligne','alert':'En alerte','degraded':'Dégradé','stale':'Silencieux','pending':'En attente','revoked':'Révoqué'} %}
 <h1>État du parc</h1><div class="sub">{{ data.counts.values()|sum }} agents enregistrés · Seuil de silence de 3 minutes · {{ utc(now) }} UTC · <a href="/">Tous les postes</a> · <a href="{{url_for('show',q=q,state=state,offset=offset,node=node)}}">Actualiser</a></div>
 <nav>{% for key,name in labels.items() %}<a class="{{key}}" aria-current="{{'true' if state==key else 'false'}}" href="{{url_for('show',state=key,q=q)}}">{{name}}<strong>{{data.counts.get(key,0)}}</strong></a>{% endfor %}</nav>
+{% if links.matches or links.truncated %}
+<section style="margin-bottom:20px"><h2>Rapprochements sur le parc · 15 dernières minutes</h2>
+<p class="sub">Pistes à examiner · Une correspondance ne prouve pas une compromission.</p>
+{% for match in links.matches[:5] %}<details><summary><b>{{match.hosts}} postes</b> · {{'Même contenu observé' if match.basis=='file' else match.criterion}} · {{utc(match.latest)}} UTC</summary>
+{% for item in match.evidence %}<p><a href="{{url_for('show',node=item.node)}}">{{item.node}}</a> · {{utc(item.time)}} UTC · <code>{{item.reference}}</code></p>{% endfor %}</details>{% endfor %}
+{% if links.truncated or links.matches|length>5 %}<small>Vue partielle. Consulter le bilan de corrélation.</small>{% endif %}</section>
+{% endif %}
 <article><section><h2>Postes · {{data.total}}</h2><form method="get" action="/"><input name="q" value="{{q}}" maxlength="63" aria-label="Recherche" placeholder="Rechercher un poste"><select name="state" aria-label="État"><option value="">Tous les états</option>{% for k,v in labels.items() %}<option value="{{k}}" {% if state==k %}selected{% endif %}>{{v}}</option>{% endfor %}</select><button>Filtrer</button></form>
 <table><thead><tr><th>Agent</th><th>État</th><th>Version</th><th>Dernier contact</th></tr></thead><tbody>
 {% for a in data.agents %}<tr><td><a href="{{url_for('show',q=q,state=state,offset=offset,node=a.node)}}">{{a.node}}</a><small>{{a.platform}}</small></td><td><b class="{{a.state}}">{{labels[a.state]}}</b></td><td>{{a.version}}</td><td>{{utc(a.seen)}}</td></tr>

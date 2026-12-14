@@ -147,7 +147,16 @@ class DaemonMetricsServer:
                 if server.nano_fn is not None:
                     nano = _safe_call(server.nano_fn)
                     if isinstance(nano, dict):
-                        for key in ("scans", "emitted", "active", "errors", "limited", "last_scan"):
+                        for key in (
+                            "scans",
+                            "emitted",
+                            "active",
+                            "errors",
+                            "limited",
+                            "last_scan",
+                            "behavior_samples",
+                            "behavior_active",
+                        ):
                             gauge = GaugeMetricFamily(
                                 f"biocybe_nano_{key}", f"Nanocellules · {key}"
                             )
