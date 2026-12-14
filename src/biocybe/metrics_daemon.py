@@ -46,6 +46,7 @@ class DaemonMetricsServer:
         netmon_iocs_fn: Callable[[], int | None] | None = None,
         memory_stats_fn: Callable[[], dict | None] | None = None,
         inflammation_fn: Callable[[], dict | None] | None = None,
+        nano_fn: Callable[[], dict | None] | None = None,
         started_at: float | None = None,
     ):
         self.watcher_stats_fn = watcher_stats_fn
@@ -53,6 +54,7 @@ class DaemonMetricsServer:
         self.netmon_iocs_fn = netmon_iocs_fn
         self.memory_stats_fn = memory_stats_fn
         self.inflammation_fn = inflammation_fn
+        self.nano_fn = nano_fn
         self.started_at = started_at or time.time()
         self._httpd: Any = None
         self._registry: Any = None
@@ -142,6 +144,16 @@ class DaemonMetricsServer:
                             fam2.add_metric([str(disp)], float(n))
                         yield fam2
 
+                if server.nano_fn is not None:
+                    nano = _safe_call(server.nano_fn)
+                    if isinstance(nano, dict):
+                        for key in ("scans", "emitted", "active", "errors", "limited", "last_scan"):
+                            gauge = GaugeMetricFamily(
+                                f"biocybe_nano_{key}", f"Nanocellules · {key}"
+                            )
+                            gauge.add_metric([], float(nano.get(key, 0)))
+                            yield gauge
+
                 # Système inflammatoire (corrélation multi-cellules)
                 if server.inflammation_fn is not None:
                     snap = _safe_call(server.inflammation_fn)
@@ -162,6 +174,11 @@ class DaemonMetricsServer:
                         open_g.add_metric(["systemic"], float(systemic))
                         open_g.add_metric(["local"], float(total_open - systemic))
                         yield open_g
+                        focus = GaugeMetricFamily(
+                            "biocybe_nano_focus_active", "Fenêtres DFIR temporaires ouvertes"
+                        )
+                        focus.add_metric([], float(snap.get("focus_active", 0)))
+                        yield focus
                         cnt = GaugeMetricFamily(
                             "biocybe_inflammation_events_total",
                             "Compteurs du moteur inflammatoire depuis le démarrage",
@@ -174,6 +191,7 @@ class DaemonMetricsServer:
                             "incidents_escalated",
                             "incidents_resolved",
                             "incidents_merged",
+                            "focus_updates",
                         ):
                             cnt.add_metric([key], float(snap.get(key, 0)))
                         yield cnt

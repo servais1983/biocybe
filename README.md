@@ -14,6 +14,22 @@ Version 0.2.0 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
 
 ---
 
+## Essayer les nanocellules Rust
+
+Lancer un exercice local avec un leurre, un fichier surveillé et une mémoire
+temporaire. Le rapport HTML montre les trois observations, la qualification
+locale simulée et la vérification de la copie de secours. Avec Rust et un
+environnement virtuel Python actif, exécuter depuis la racine du dépôt
+
+```bash
+python -m pip install -e . ./native/nanocells
+biocybe nano self-test --cycles 100 --html exercice.html
+```
+
+Le [guide des nanocellules](docs/NANOCELLS.md) explique l’installation à
+partir des paquets de CI, les profils Ed25519, le pilote en observation et
+les limites de la collecte. Le daemon habituel garde cette extension désactivée.
+
 ## Ouvrir la console du pilote
 
 Explorez 24 postes fictifs, filtrez les alertes et ouvrez l’enquête de

@@ -858,6 +858,7 @@ def _make_incident_handler(notify_mgr, *, nk_cell, level_systemic, transition_re
             "mitre": incident.mitre,
             "entities": sorted(incident.entities)[:20],
             "signals_total": incident.signals_total,
+            "observe_only": incident.observe_only,
         }
         _audit(
             f"incident_{transition}",
@@ -877,13 +878,21 @@ def _make_incident_handler(notify_mgr, *, nk_cell, level_systemic, transition_re
                 else:
                     sev = Severity.WARNING
                 label = "SYSTÉMIQUE" if incident.severity == level_systemic else "local"
+                if incident.observe_only:
+                    summary = {k: v for k, v in summary.items() if k != "entities"}
+                    message = (
+                        f"Observation seule · {incident.signals_total} signaux. "
+                        "Consulter la chronologie DFIR sur le poste."
+                    )
+                else:
+                    message = incident.explain()
                 notify_mgr.notify(
                     Event(
                         kind=EventKind.INCIDENT,
                         severity=sev,
                         title=f"Incident {incident.incident_id} {transition} ({label}) — "
                         f"{', '.join(incident.kinds)}",
-                        message=incident.explain(),
+                        message=message,
                         source="inflammation",
                         payload=summary,
                     )
@@ -895,6 +904,7 @@ def _make_incident_handler(notify_mgr, *, nk_cell, level_systemic, transition_re
         # Un seul type de signal = pas de corroboration -> pas d'action.
         if (
             nk_cell is not None
+            and not incident.observe_only
             and transition != transition_resolved
             and incident.severity == level_systemic
             and len(incident.kinds) >= 2
@@ -1134,7 +1144,7 @@ def _build_self_healer_from_config(config: dict, *, expected_digest: str | None 
 
 
 def _build_daemon_metrics_server(
-    config: dict, *, cli_args, watcher, netmon_service, immune_memory, inflammation=None
+    config: dict, *, cli_args, watcher, netmon_service, immune_memory, inflammation=None, nano=None
 ):
     """Construit + démarre le serveur /metrics du daemon, ou None si désactivé.
 
@@ -1167,6 +1177,7 @@ def _build_daemon_metrics_server(
         netmon_iocs_fn=((lambda: netmon_service.ioc_total) if netmon_service is not None else None),
         memory_stats_fn=((lambda: immune_memory.stats()) if immune_memory is not None else None),
         inflammation_fn=((lambda: inflammation.snapshot()) if inflammation is not None else None),
+        nano_fn=nano.snapshot if nano is not None else None,
     )
     if server.start(port=port):
         return server
@@ -2728,6 +2739,19 @@ def cmd_daemon(args: argparse.Namespace) -> int:
             inflammation.config.half_life_seconds,
         )
 
+    from .nanocells.service import configured
+
+    try:
+        nano = configured(
+            config,
+            inflammation,
+            memory=immune_memory,
+            healer=regen_cfg["healer"] if regen_cfg else None,
+        )
+    except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
+        logger.critical("Démarrage des nanocellules refusé : %s", exc)
+        return 2
+
     # Watcher temps-réel — démarré AVANT le noyau pour une protection immédiate
     watcher = None
     watch_dirs: list[str] = list(getattr(args, "watch", []) or [])
@@ -2827,6 +2851,9 @@ def cmd_daemon(args: argparse.Namespace) -> int:
             logger.error("InflammationCell non enregistrée : %s", exc)
     logger.info("Démarrage du système BioCybe (cellules d'analyse)...")
     _core.start()
+    if nano is not None:
+        nano.start()
+        logger.info("Nanocellules actives en observation, intervalle %d s", nano.interval)
 
     # ---- Endpoint /metrics du daemon (observabilité runtime) ----
     metrics_server = _build_daemon_metrics_server(
@@ -2836,6 +2863,7 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         netmon_service=netmon_service,
         immune_memory=immune_memory,
         inflammation=inflammation,
+        nano=nano,
     )
 
     print(_BANNER)
@@ -2926,6 +2954,8 @@ def cmd_daemon(args: argparse.Namespace) -> int:
     except Exception as exc:
         logger.error("Erreur dans la boucle principale : %s", exc)
     finally:
+        if nano is not None:
+            nano.stop()
         if metrics_server is not None:
             try:
                 metrics_server.stop()
@@ -3826,8 +3856,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     gen_key.add_argument("--json", action="store_true")
 
+    from .nanocells.commands import register as register_nano
     from .pilot.commands import register
 
+    register_nano(subparsers)
     register(subparsers)
     return parser
 
@@ -3841,6 +3873,10 @@ def main(argv: list[str] | None = None) -> int:
         logger.setLevel(logging.DEBUG)
         logger.debug("Mode debug activé")
 
+    if args.command == "nano":
+        from .nanocells.commands import execute as run_nano
+
+        return run_nano(args)
     if hasattr(args, "pilot_action"):
         from .pilot.commands import execute
 

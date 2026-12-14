@@ -14,6 +14,42 @@ from .trust import digest, encode, save_new
 
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,95}")
 
+# Liste fermée commune aux vues JSON, HTML et MCP. Ni contenu, ni chemins,
+# ni empreintes des fichiers du poste dans les synthèses d'investigation.
+NANO_FACTS = {
+    "state": {
+        "modified": "Contenu modifié",
+        "missing": "Fichier absent",
+        "unavailable": "Contrôle impossible",
+    },
+    "memory": {
+        "confirmed_malicious": "Empreinte malveillante confirmée localement",
+        "confirmed_benign": "Empreinte bénigne confirmée localement",
+        "peer_unreviewed": "Avis transmis par un pair en attente de qualification locale",
+    },
+    "recovery": {
+        "verified": "Copie du coffre vérifiée",
+        "invalid": "Copie ou manifeste non vérifiable",
+        "mismatch": "Référence de récupération différente du profil",
+        "absent": "Aucune copie référencée",
+    },
+}
+
+
+def _nano_facts(signal: dict[str, Any]) -> dict[str, Any]:
+    if signal.get("observe_only") is not True or not signal["source"].startswith("nano."):
+        return {}
+    details = signal.get("details")
+    facts: dict[str, Any] = {"observe_only": True}
+    if isinstance(details, dict):
+        for field, labels in NANO_FACTS.items():
+            value = details.get(field)
+            if isinstance(value, str) and value in labels:
+                facts[field] = value
+        if details.get("decoy_corroborated") is True:
+            facts["decoy_corroborated"] = True
+    return {"nano": facts}
+
 
 def utc(value: Any) -> str:
     if type(value) not in (int, float) or not 0 <= value < 253402300799:
@@ -142,6 +178,7 @@ class Journal:
                             "kind": label(signal["kind"]),
                             "correlation": label(signal.get("correlation", "unknown")),
                             "techniques": [label(t) for t in tech[:32]],
+                            **_nano_facts(signal),
                         }
                     )
                     seen[sid] = fingerprint
@@ -162,7 +199,7 @@ class Journal:
         }
 
 
-def html_report(report: dict[str, Any], path: Path) -> None:
+def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -> None:
     title = escape(report["incident"])
     names = {
         "opened": "Ouverture",
@@ -174,7 +211,14 @@ def html_report(report: dict[str, Any], path: Path) -> None:
         "local": "Local",
         "systemic": "Systémique",
         "regeneration": "Régénération",
+        "decoy_tamper": "Altération du leurre",
+        "integrity_change": "Écart sur un fichier surveillé",
+        "reference_unavailable": "Référence inaccessible",
+        "process_path_drift": "Processus au chemin modifié",
+        "drift_connection": "Connexion TCP hors boucle locale",
+        "package_exposure": "Version visée par un avis local",
     }
+    heading = "Exercice Nano · Données de test" if exercise else "Investigation locale"
     conflicts = ", ".join(report["conflicts"]) or "Aucun"
     lines = [
         f"""<!doctype html><html lang="fr"><meta charset="utf-8">
@@ -184,10 +228,12 @@ def html_report(report: dict[str, Any], path: Path) -> None:
     body{{font:16px system-ui;color:#162d3f;margin:5% auto;padding:0 4%;max-width:1180px;overflow-wrap:anywhere}}
     h1,header,b{{color:#04665f}}header{{font-weight:600}}table{{border-collapse:collapse;width:100%}}
     td,th{{text-align:left;padding:1em;border-bottom:1px solid #acbdbf}}
-    th{{background:#163649;color:white}}summary{{cursor:pointer;color:#04665f}}tr:nth-child(even){{background:#edf6f6}}
+    th{{background:#163649;color:white;overflow-wrap:normal}}summary{{cursor:pointer;color:#04665f}}tr:nth-child(even){{background:#edf6f6}}
     small{{display:block;margin-top:4px;color:#425b72}}details{{max-width:19em}}code,time{{font:14px monospace}}
-    @media(max-width:770px){{table,tbody,tr,td{{display:block}}thead{{display:none}}tr{{padding:14px;border:1px solid #acbdbf}}td{{padding:4px;border:0}}}}
-    </style><header>BioCybe / Investigation locale</header><h1>{title}</h1>
+    time,summary{{white-space:nowrap}}td:nth-child(3){{min-width:9em}}details code{{display:block;max-width:23ch;margin-top:6px}}
+    @media(max-width:960px){{table,tbody,tr,td{{display:block}}thead{{display:none}}tr{{padding:14px;border:1px solid #acbdbf}}td{{padding:4px;border:0}}
+      td:nth-child(4)::before{{content:"ATT&CK  ";color:#425b72;font-size:14px}}details code{{max-width:100%}}}}
+    </style><header>BioCybe / {heading}</header><h1>{title}</h1>
     <p>Signaux retrouvés <b>{report["signals"]}</b> · Signaux manquants <b>{report["missing_signals"]}</b> ·
     Lignes incomplètes ou illisibles <b>{report["invalid_lines"]}</b> · Conflits <b>{escape(conflicts)}</b></p>
     <p>Les rapprochements temporels ne prouvent aucun lien de causalité.</p>
@@ -198,9 +244,16 @@ def html_report(report: dict[str, Any], path: Path) -> None:
         kind = item["kind"]
         source = item.get("source", item.get("severity", ""))
         detail = escape(kind + " " + item.get("id", ""))
+        context = ""
+        if nano := item.get("nano"):
+            notes = ["Observation seule"]
+            notes.extend(labels[nano[k]] for k, labels in NANO_FACTS.items() if k in nano)
+            if nano.get("decoy_corroborated"):
+                notes.append("Leurre et autre fichier touchés dans le même dossier")
+            context = "<small>" + escape(" · ".join(notes)) + "</small>"
         techniques = escape(" · ".join(item.get("techniques", []))) or "—"
         lines.append(f"""<tr><td><time>{stamp[11:]}<small>{stamp[:10]}</small></time></td>
-        <td><b>{escape(names.get(kind, kind))}</b><small>{detail}</small></td>
+        <td><b>{escape(names.get(kind, kind))}</b><small>{detail}</small>{context}</td>
         <td>{escape(names.get(source, source))}</td><td>{techniques}</td>
         <td><details><summary>Ligne {int(item["line"])} · SHA-256</summary>
         <code>{escape(item["sha256"])}</code></details></td></tr>""")

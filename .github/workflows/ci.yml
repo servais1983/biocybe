@@ -65,8 +65,29 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      # Les autres versions continuent à valider l'installation sans Rust.
+      - name: Tester les nanocellules natives sur les trois systèmes
+        if: matrix.python-version == '3.12'
+        working-directory: native/nanocells
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          python -m pip wheel --no-deps . ../.. --wheel-dir dist
+          python -m pip install --no-index --find-links dist biocybe-nanocells
+          biocybe nano self-test --cycles 100 --html dist/exercice-nano.html
+
       - name: Run tests with coverage
         run: pytest tests/ -v --cov=biocybe --cov-report=xml --cov-report=term
+
+      - name: Conserver les paquets du pilote et le rapport de test
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: biocybe-nano-${{ runner.os }}-${{ runner.arch }}
+          path: native/nanocells/dist/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload coverage (Linux / py3.12 only)
         if: runner.os == 'Linux' && matrix.python-version == '3.12'
