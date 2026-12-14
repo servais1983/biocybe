@@ -10,9 +10,15 @@ profondeur : detecter, apprendre, neutraliser et **regenerer** apres une
 attaque. Concu comme une alternative transparente et auditable aux EDR
 commerciaux fermes, pour les SOC d'entreprise, MSSP et equipes securite.
 
-Version 0.3.0rc1 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
+Version 0.3.0rc2 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
 
 ---
+
+## Pilote 0.3 · Plusieurs clients et continuité de collecte
+
+Le [guide multiclient](docs/CONTINUITY.md) présente la séparation des registres,
+les files locales après coupure, les exports par client et la reprise avec
+une sauvegarde signée. Le mode à un seul parc reste disponible.
 
 ## Pilote 0.3 · Immunité adaptative
 

@@ -5,6 +5,13 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Pilote 0.3.0rc2
+
+- Registre et session par client, export ECS et dossier DFIR associés au parc.
+- File SQLite sur le poste, reprise par lots avec accusé et déduplication.
+- Sauvegarde SQLite signée, reprise dans une base neuve et rotation des jetons.
+- Sonde de disponibilité authentifiée et [modèles de service Linux](docs/CONTINUITY.md).
+
 ### Pilote 0.3.0rc1
 
 - Profil local médiane et écart absolu médian, contexte DFIR et bilan de charge.

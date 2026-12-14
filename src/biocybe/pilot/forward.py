@@ -74,9 +74,13 @@ def submit(
     return {"accepted": result["accepted"]}
 
 
-def ecs(row: dict[str, Any]) -> dict[str, Any]:
-    key = digest(encode([row["node"], row["event_id"]]))
+def ecs(row: dict[str, Any], tenant: str | None = None) -> dict[str, Any]:
+    identity = [row["node"], row["event_id"]]
+    if tenant:
+        identity.insert(0, tenant)
+    key = digest(encode(identity))
     return {
+        **({"organization": {"id": tenant}} if tenant else {}),
         "@timestamp": utc(row["occurred"]),
         "event": {"id": key, "kind": "alert", "module": "biocybe", "action": row["kind"]},
         "agent": {"id": row["node"], "type": "biocybe"},
@@ -109,7 +113,7 @@ def forward(
     destination = digest(encode([target, url]))
     sent = 0
     for row in batch(fleet, destination, limit):
-        event = ecs(row)
+        event = ecs(row, fleet.tenant)
         key = event["event"]["id"]
         if target == "splunk":
             body = encode(

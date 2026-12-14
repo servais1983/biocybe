@@ -1,0 +1,21 @@
+[Unit]
+Description=BioCybe - collecte et reprise des alertes locales
+After=network.target
+
+[Service]
+Type=oneshot
+User=biocybe
+Group=biocybe
+WorkingDirectory=/var/lib/biocybe-relay
+EnvironmentFile=/etc/biocybe/relay.env
+ExecStart=/opt/biocybe/.venv/bin/biocybe fleet relay --node ${BIOCYBE_NODE} --url ${BIOCYBE_FLEET_URL} --journal ${BIOCYBE_JOURNAL} --outbox /var/lib/biocybe-relay/outbox.sqlite --batches 8
+TimeoutStartSec=150
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/biocybe-relay

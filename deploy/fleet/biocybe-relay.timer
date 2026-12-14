@@ -1,0 +1,11 @@
+[Unit]
+Description=BioCybe - reprise périodique du journal
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+RandomizedDelaySec=15s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

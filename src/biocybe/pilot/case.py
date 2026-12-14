@@ -19,11 +19,11 @@ FILES = ("timeline.json", "report.html")
 MAX_BYTES = 64 * 1024 * 1024
 
 
-def _links(report: dict, node: str, db: Path) -> dict:
+def _links(report: dict, node: str, db: Path, tenant: str | None) -> dict:
     valid_node(node)
     if not db.is_file():
         raise ValueError("Registre du parc introuvable")
-    links = correlate(Fleet(db, readonly=True), window=86400)
+    links = correlate(Fleet(db, readonly=True, tenant=tenant), window=86400)
     signals = {e["id"] for e in report["events"] if e["type"] == "signal"}
     alerts = {report["incident"] + "." + level for level in ("local", "systemic")}
     links["matches"] = [
@@ -35,7 +35,7 @@ def _links(report: dict, node: str, db: Path) -> dict:
             for ev in match["evidence"]
         )
     ]
-    return {"node": node, **links}
+    return {"node": node, "tenant": tenant, **links}
 
 
 def _hashes(directory: Path) -> dict[str, str]:
@@ -50,15 +50,16 @@ def build(
     *,
     node: str | None = None,
     fleet_db: Path | None = None,
+    tenant: str | None = None,
 ) -> dict[str, Any]:
-    if (node is None) != (fleet_db is None):
+    if (node is None) != (fleet_db is None) or (tenant is not None and fleet_db is None):
         raise ValueError("Indiquer ensemble le poste et le registre du parc")
     directory = directory.absolute()
     data = Journal(journal)
     report = data.timeline(incident)
     report["related"] = data.related(incident)
     if node is not None and fleet_db is not None:
-        report["fleet"] = _links(report, node, fleet_db)
+        report["fleet"] = _links(report, node, fleet_db, tenant)
     gaps = bool(report["invalid_lines"] or report["conflicts"] or report["missing_signals"])
     report["review"] = {
         "gaps_detected": gaps,
@@ -72,6 +73,7 @@ def build(
     html_report(report, directory / "report.html")
     body = {
         "incident": incident,
+        "tenant": tenant,
         "created": utc(time.time()),
         "version": __version__,
         "journal_sha256": data.sha256,

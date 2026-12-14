@@ -1,0 +1,28 @@
+[Unit]
+Description=BioCybe - console des parcs sur la boucle locale
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=biocybe-fleet
+Group=biocybe-fleet
+WorkingDirectory=/var/lib/biocybe-fleet
+EnvironmentFile=/etc/biocybe/fleet.env
+ExecStart=/opt/biocybe/.venv/bin/biocybe fleet serve --registry /var/lib/biocybe-fleet/clients.json --port 8765
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/biocybe-fleet
+ReadOnlyPaths=/var/lib/biocybe-fleet/clients.json
+
+[Install]
+WantedBy=multi-user.target

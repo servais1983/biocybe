@@ -1,4 +1,4 @@
-"""Registre mono-organisation. Les postes transmettent uniquement des données bornées."""
+"""Registre de parc, une organisation par fichier. Les postes transmettent uniquement des données bornées."""
 
 from __future__ import annotations
 
@@ -55,21 +55,6 @@ def validate(data: Any, now: int) -> None:
     expected = {"platform", "version", "observed", "health", "metrics", "alerts"}
     if not isinstance(data, dict) or set(data) - {"sightings"} != expected:
         raise ValueError("Champs du rapport incorrects")
-    observations = data.get("sightings", [])
-    if not isinstance(observations, list) or len(observations) > 64:
-        raise ValueError("Nombre de rapprochements invalide")
-    for item in observations:
-        if (
-            not isinstance(item, dict)
-            or set(item) != {"id", "time", "tag"}
-            or not isinstance(item["id"], str)
-            or not LABEL.fullmatch(item["id"])
-            or type(item["time"]) is not int
-            or not 0 < item["time"] <= now + 60
-            or not isinstance(item["tag"], str)
-            or not HEX.fullmatch(item["tag"])
-        ):
-            raise ValueError("Observation invalide")
     for field in ("version", "platform"):
         if not isinstance(data[field], str) or not LABEL.fullmatch(data[field]):
             raise ValueError("Plateforme ou version incorrecte")
@@ -87,6 +72,25 @@ def validate(data: Any, now: int) -> None:
         )
     ):
         raise ValueError("Métriques invalides")
+    validate_events(data, now)
+
+
+def validate_events(data: dict, now: int) -> None:
+    observations = data.get("sightings", [])
+    if not isinstance(observations, list) or len(observations) > 64:
+        raise ValueError("Nombre de rapprochements invalide")
+    for item in observations:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"id", "time", "tag"}
+            or not isinstance(item["id"], str)
+            or not LABEL.fullmatch(item["id"])
+            or type(item["time"]) is not int
+            or not 0 < item["time"] <= now + 60
+            or not isinstance(item["tag"], str)
+            or not HEX.fullmatch(item["tag"])
+        ):
+            raise ValueError("Observation invalide")
     if not isinstance(data["alerts"], list) or len(data["alerts"]) > 64:
         raise ValueError("Nombre d'alertes invalide")
     for item in data["alerts"]:
@@ -112,9 +116,10 @@ def validate(data: Any, now: int) -> None:
 
 
 class Fleet:
-    def __init__(self, path: Path, *, readonly: bool = False):
+    def __init__(self, path: Path, *, readonly: bool = False, tenant: str | None = None):
         self.path = path
         self.readonly = readonly
+        self.tenant = tenant
         if readonly:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -123,10 +128,23 @@ class Fleet:
             db.executescript(SCHEMA)
 
     def connect(self) -> sqlite3.Connection:
-        if self.readonly:
-            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+        if self.readonly or self.tenant is not None:
+            mode = "ro" if self.readonly else "rw"
+            db = sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=" + mode, uri=True, timeout=10
+            )
         else:
             db = sqlite3.connect(self.path, timeout=10)
+        try:
+            if self.tenant is not None:
+                rows = db.execute("SELECT tenant FROM fleet_scope").fetchall()
+                if rows != [(self.tenant,)]:
+                    raise ValueError("Registre associé à un autre client")
+            elif db.execute("SELECT 1 FROM sqlite_master WHERE name='fleet_scope'").fetchone():
+                raise ValueError("Utiliser --registry et --tenant pour ce parc")
+        except Exception:
+            db.close()
+            raise
         db.row_factory = sqlite3.Row
         return db
 
@@ -180,24 +198,46 @@ class Fleet:
                 ),
             ).rowcount:
                 raise ValueError("Rapport déjà reçu, ancien ou jeton révoqué")
-            if "sightings" in data:
-                db.execute("DELETE FROM sightings WHERE occurred < ?", (now - 86400,))
-                db.executemany(
-                    "INSERT OR IGNORE INTO sightings VALUES (?,?,?,?)",
-                    [
-                        (node, s["id"], s["time"], s["tag"])
-                        for s in data["sightings"]
-                        if s["time"] >= now - 86400
-                    ],
-                )
-            return db.executemany(
-                """INSERT OR IGNORE INTO alerts(node,event_id,occurred,kind,level,techniques)
-                 VALUES (?,?,?,?,?,?)""",
+            return self._insert_events(db, node, data, now)
+
+    def ingest_history(self, node: str, token: str, data: Any) -> int:
+        """Un rejeu ne modifie ni la fraîcheur ni la santé de l'agent."""
+        valid_node(node)
+        now = int(time.time())
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT credential FROM agents WHERE node=? AND revoked=0", (node,)
+            ).fetchone()
+            if not row or not token or not hmac.compare_digest(row[0], digest(token.encode())):
+                raise PermissionError("Agent inconnu")
+            if not isinstance(data, dict) or set(data) != {"alerts", "sightings"}:
+                raise ValueError("Historique invalide")
+            validate_events(data, now)
+            if not data["alerts"] and not data["sightings"]:
+                raise ValueError("Lot vide")
+            return self._insert_events(db, node, data, now)
+
+    @staticmethod
+    def _insert_events(db: sqlite3.Connection, node: str, data: dict, now: int) -> int:
+        if "sightings" in data:
+            db.execute("DELETE FROM sightings WHERE occurred < ?", (now - 86400,))
+            db.executemany(
+                "INSERT OR IGNORE INTO sightings VALUES (?,?,?,?)",
                 [
-                    (node, a["id"], a["time"], a["kind"], a["level"], json.dumps(a["techniques"]))
-                    for a in data["alerts"]
+                    (node, s["id"], s["time"], s["tag"])
+                    for s in data["sightings"]
+                    if s["time"] >= now - 86400
                 ],
-            ).rowcount
+            )
+        return db.executemany(
+            """INSERT OR IGNORE INTO alerts(node,event_id,occurred,kind,level,techniques)
+             VALUES (?,?,?,?,?,?)""",
+            [
+                (node, a["id"], a["time"], a["kind"], a["level"], json.dumps(a["techniques"]))
+                for a in data["alerts"]
+            ],
+        ).rowcount
 
     def overview(
         self,
@@ -251,6 +291,17 @@ class Fleet:
             return [{**dict(r), "techniques": json.loads(r["techniques"])} for r in rows]
 
 
+def alert_record(inc: dict) -> dict[str, Any]:
+    level = "resolved" if inc["status"] != "open" else inc["severity"]
+    return {
+        "id": inc["incident_id"] + "." + level,
+        "time": int(inc["updated_at"]),
+        "kind": (inc["kinds"] or ["incident"])[-1],
+        "level": level,
+        "techniques": inc["mitre"][:32],
+    }
+
+
 def local_report(
     journal: Path, heartbeat: Path, *, correlation_key: str | None = None
 ) -> dict[str, Any]:
@@ -261,18 +312,7 @@ def local_report(
     now = int(time.time())
     latest = IncidentStore(journal).load_latest()
     recent = sorted(latest.values(), key=lambda i: i.get("updated_at", 0))[-64:]
-    alerts = []
-    for inc in recent:
-        level = "resolved" if inc["status"] != "open" else inc["severity"]
-        alerts.append(
-            {
-                "id": inc["incident_id"] + "." + level,
-                "time": int(inc["updated_at"]),
-                "kind": (inc["kinds"] or ["incident"])[-1],
-                "level": level,
-                "techniques": inc["mitre"][:32],
-            }
-        )
+    alerts = [alert_record(inc) for inc in recent]
     active = sum(i.get("status") == "open" for i in latest.values())
     alive = heartbeat_is_fresh(heartbeat, max_age=120)
     report = {
@@ -312,6 +352,7 @@ def console_page(
         render_template(
             "fleet.html",
             data=data,
+            tenant=fleet.tenant,
             demo=demo_at is not None,
             q=q,
             state=state,
@@ -331,7 +372,7 @@ def create_app(fleet: Fleet, admin: str) -> Any:
     """Console en lecture seule. Administration des jetons uniquement sur le serveur."""
     from datetime import timedelta
 
-    from flask import Flask, abort, jsonify, redirect, render_template, request, session
+    from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
 
     if len(admin) < 40:
         raise ValueError("BIOCYBE_FLEET_ADMIN doit contenir au moins 40 caractères aléatoires")
@@ -345,6 +386,15 @@ def create_app(fleet: Fleet, admin: str) -> Any:
         SESSION_COOKIE_NAME="biocybe_pilot",
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
     )
+
+    if fleet.tenant:
+        app.secret_key = hmac.digest(
+            admin.encode(), encode(["biocybe.session.v2", fleet.tenant]), "sha256"
+        )
+        app.config.update(
+            SESSION_COOKIE_NAME="biocybe_" + fleet.tenant,
+            SESSION_COOKIE_PATH="/t/" + fleet.tenant + "/",
+        )
 
     @app.after_request
     def headers(response):
@@ -360,9 +410,9 @@ def create_app(fleet: Fleet, admin: str) -> Any:
 
     def auth():
         token = request.headers.get("Authorization", "")
-        return session.get("viewer") or hmac.compare_digest(
-            token.encode(), b"Bearer " + admin.encode()
-        )
+        if token:
+            return hmac.compare_digest(token.encode(), b"Bearer " + admin.encode())
+        return session.get("viewer")
 
     @app.post("/v1/agents/<node>/report")
     def ingest(node):
@@ -377,6 +427,20 @@ def create_app(fleet: Fleet, admin: str) -> Any:
         except (ValueError, TypeError, RecursionError):
             abort(400)
 
+    @app.post("/v1/agents/<node>/history")
+    def history(node):
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            abort(401)
+        try:
+            data = request.get_json()
+            accepted = fleet.ingest_history(node, header[7:], data)
+            return jsonify(accepted=accepted, receipt=digest(encode([node, data])))
+        except PermissionError:
+            abort(401)
+        except (ValueError, TypeError, RecursionError):
+            abort(400)
+
     @app.post("/login")
     def login():
         if not hmac.compare_digest(request.form.get("token", "").encode(), admin.encode()):
@@ -384,22 +448,23 @@ def create_app(fleet: Fleet, admin: str) -> Any:
         session.clear()
         session.permanent = True
         session["viewer"] = True
-        return redirect("/")
+        return redirect(url_for("show"))
 
     @app.post("/logout")
     def logout():
         session.clear()
-        return redirect("/")
+        return redirect(url_for("show"))
 
     @app.get("/v1/agents")
     @app.get("/v1/alerts")
+    @app.get("/v1/ready")
     @app.get("/v1/correlations")
     @app.get("/")
     def show():
         if not auth():
             if request.path != "/":
                 abort(401)
-            return render_template("fleet.html", data=None)
+            return render_template("fleet.html", data=None, tenant=fleet.tenant)
         try:
             q = request.args.get("q", "")
             state = request.args.get("state", "")
@@ -413,6 +478,14 @@ def create_app(fleet: Fleet, admin: str) -> Any:
                         int(request.args.get("minimum", 2)),
                     )
                 )
+            if request.path == "/v1/ready":
+                try:
+                    with closing(fleet.connect()) as db:
+                        db.execute("SELECT seq FROM alerts ORDER BY seq DESC LIMIT 1").fetchone()
+                        db.execute("SELECT node FROM agents LIMIT 1").fetchone()
+                    return jsonify(ready=True)
+                except (sqlite3.Error, ValueError, OSError):
+                    return jsonify(ready=False), 503
             if request.path == "/v1/alerts":
                 return jsonify(fleet.events(node))
             data = fleet.overview(q, state, offset)
@@ -426,7 +499,11 @@ def create_app(fleet: Fleet, admin: str) -> Any:
 
 
 def serve(fleet: Fleet, port: int) -> None:
+    app = create_app(fleet, os.getenv("BIOCYBE_FLEET_ADMIN", ""))
+    serve_app(app, port)
+
+
+def serve_app(app: Any, port: int) -> None:
     from waitress import serve as start
 
-    app = create_app(fleet, os.getenv("BIOCYBE_FLEET_ADMIN", ""))
     start(app, host="127.0.0.1", port=port, threads=8, max_request_body_size=98304)

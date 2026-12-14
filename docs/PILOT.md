@@ -2,8 +2,8 @@
 
 **Statut expérimental.** La démo fonctionne sur un poste isolé. Le service Windows,
 la sonde noyau et les collecteurs de l’organisation demandent une recette sur site.
-La console supervise une organisation à la fois. Elle ne peut envoyer aucune
-commande aux postes.
+Ce guide couvre une organisation. Voir aussi le [mode multiclient](CONTINUITY.md).
+La console ne peut envoyer aucune commande aux postes.
 
 ## Ouvrir la démo
 
@@ -322,5 +322,5 @@ refusent les redirections, les URL non HTTPS et les secrets dans l’URL.
 
 Ce protocole reste à exécuter sur site. La console actuelle utilise une base
 SQLite locale, un rôle de lecture et une administration en ligne de commande.
-La haute disponibilité, la rotation automatique des données et la séparation
-de plusieurs clients restent à étudier avant une exploitation à grande échelle.
+Le [guide de continuité](CONTINUITY.md) décrit les registres séparés et la
+reprise manuelle. Planifier la rotation des données avec le SOC.
