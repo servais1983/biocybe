@@ -228,9 +228,11 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
     body{{font:16px system-ui;color:#162d3f;margin:5% auto;padding:0 4%;max-width:1180px;overflow-wrap:anywhere}}
     h1,header,b{{color:#04665f}}header{{font-weight:600}}table{{border-collapse:collapse;width:100%}}
     td,th{{text-align:left;padding:1em;border-bottom:1px solid #acbdbf}}
-    th{{background:#163649;color:white}}summary{{cursor:pointer;color:#04665f}}tr:nth-child(even){{background:#edf6f6}}
+    th{{background:#163649;color:white;overflow-wrap:normal}}summary{{cursor:pointer;color:#04665f}}tr:nth-child(even){{background:#edf6f6}}
     small{{display:block;margin-top:4px;color:#425b72}}details{{max-width:19em}}code,time{{font:14px monospace}}
-    @media(max-width:770px){{table,tbody,tr,td{{display:block}}thead{{display:none}}tr{{padding:14px;border:1px solid #acbdbf}}td{{padding:4px;border:0}}}}
+    time,summary{{white-space:nowrap}}td:nth-child(3){{min-width:9em}}details code{{display:block;max-width:23ch;margin-top:6px}}
+    @media(max-width:960px){{table,tbody,tr,td{{display:block}}thead{{display:none}}tr{{padding:14px;border:1px solid #acbdbf}}td{{padding:4px;border:0}}
+      td:nth-child(4)::before{{content:"ATT&CK  ";color:#425b72;font-size:14px}}details code{{max-width:100%}}}}
     </style><header>BioCybe / {heading}</header><h1>{title}</h1>
     <p>Signaux retrouvés <b>{report["signals"]}</b> · Signaux manquants <b>{report["missing_signals"]}</b> ·
     Lignes incomplètes ou illisibles <b>{report["invalid_lines"]}</b> · Conflits <b>{escape(conflicts)}</b></p>
@@ -242,15 +244,16 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
         kind = item["kind"]
         source = item.get("source", item.get("severity", ""))
         detail = escape(kind + " " + item.get("id", ""))
+        context = ""
         if nano := item.get("nano"):
             notes = ["Observation seule"]
             notes.extend(labels[nano[k]] for k, labels in NANO_FACTS.items() if k in nano)
             if nano.get("decoy_corroborated"):
                 notes.append("Leurre et autre fichier touchés dans le même dossier")
-            detail += "</small><small>" + escape(" · ".join(notes))
+            context = "<small>" + escape(" · ".join(notes)) + "</small>"
         techniques = escape(" · ".join(item.get("techniques", []))) or "—"
         lines.append(f"""<tr><td><time>{stamp[11:]}<small>{stamp[:10]}</small></time></td>
-        <td><b>{escape(names.get(kind, kind))}</b><small>{detail}</small></td>
+        <td><b>{escape(names.get(kind, kind))}</b><small>{detail}</small>{context}</td>
         <td>{escape(names.get(source, source))}</td><td>{techniques}</td>
         <td><details><summary>Ligne {int(item["line"])} · SHA-256</summary>
         <code>{escape(item["sha256"])}</code></details></td></tr>""")
