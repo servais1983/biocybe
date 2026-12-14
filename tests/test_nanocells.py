@@ -262,3 +262,99 @@ def test_real_worker_journal_fleet_and_metrics(prepared):
     prom = DaemonMetricsServer(nano_fn=monitor.snapshot)
     readings = {m.name: m.samples[0].value for m in prom.build_collector().collect()}
     assert readings["biocybe_nano_active"] == 1 and readings["biocybe_nano_emitted"] == 1
+
+
+def test_replacement_during_drift_rechecks_memory_and_vault(prepared):
+    pytest.importorskip("biocybe_nanocells")
+    from contextlib import closing
+
+    from biocybe.memory import DISPOSITION_CONFIRMED_MALICIOUS, VERDICT_MALICIOUS, ImmuneMemory
+    from biocybe.regeneration import SelfHealer
+
+    config, target, _ = prepared
+    root = target.parent
+    engine = InflammationEngine(store=IncidentStore(root / "incidents"))
+    healer = SelfHealer(root / "vault", root / "manifest.json", audit_fn=lambda *a, **k: None)
+    healer.baseline([target])
+    malicious = trust.digest(b"second observation")
+    with closing(ImmuneMemory(root / "memory.sqlite")) as memory:
+        memory.remember(malicious, indicator_type="sha256", verdict=VERDICT_MALICIOUS)
+        memory.set_disposition(malicious, "sha256", DISPOSITION_CONFIRMED_MALICIOUS)
+        monitor = service.configured({"nanocells": config}, engine, memory=memory, healer=healer)
+        target.write_bytes(b"first observation")
+        (first,) = monitor.poll()
+        assert first.details["recovery"] == "verified"
+        assert first.weight == 50 and "memory" not in first.details
+        assert monitor.poll() == []
+        # The second version arrives without a return to the approved digest.
+        target.write_bytes(b"second observation")
+        (second,) = monitor.poll()
+        assert second.details["memory"] == "confirmed_malicious" and second.weight == 95
+        assert second.details["observed_sha256"] == malicious
+        assert second.details["recovery"] == "verified"
+        assert not monitor.poll()
+        assert memory.stats()["total"] == 1
+        assert memory.recall(malicious, "sha256").times_seen == 1
+    (incident,) = engine.open_incidents()
+    assert incident.observe_only and incident.severity == "systemic"
+    assert target.read_bytes() == b"second observation"
+
+
+def test_peer_is_not_a_local_verdict(prepared):
+    pytest.importorskip("biocybe_nanocells")
+    from contextlib import closing
+
+    from biocybe.memory import DISPOSITION_CONFIRMED_BENIGN, ImmuneMemory
+    from biocybe.pilot import exchange
+
+    config, target, _ = prepared
+    root = target.parent
+    sha = trust.digest(b"test data")
+    now = int(time.time())
+    registry = root / "registry.json"
+    registry.write_bytes(trust.encode({"trusted": config["publisher"]}))
+    bundle = root / "bundle.json"
+    bundle.write_bytes(
+        trust.encode(
+            trust.signed(
+                root / "issuer/private.key",
+                exchange.PURPOSE,
+                {"origin": "trusted", "issued": now, "nonce": "a" * 32, "hashes": [sha]},
+            )
+        )
+    )
+    with closing(ImmuneMemory(root / "local.sqlite")) as memory:
+        assert exchange.receive(memory, "recipient", registry, bundle)["imported"] == 1
+        target.write_bytes(b"test data")
+        for expected in ("peer_unreviewed", "confirmed_benign"):
+            engine = InflammationEngine()
+            monitor = service.NanoService(config, engine, memory=memory)
+            (signal,) = monitor.poll()
+            assert signal.details["memory"] == expected
+            assert signal.weight == 50 and engine.open_incidents()[0].severity == "local"
+            assert signal.observe_only and not monitor.poll()
+            memory.set_disposition(sha, "sha256", DISPOSITION_CONFIRMED_BENIGN)
+
+
+def test_vault_checks_are_read_only_and_fail_closed(prepared):
+    from biocybe.regeneration import ManifestError, SelfHealer
+
+    _, target, decoy = prepared
+    vault, manifest = target.parent / "vault", target.parent / "manifest.json"
+    healer = SelfHealer(vault, manifest, audit_fn=lambda *a, **k: None)
+    healer.baseline([target])
+    pinned = SelfHealer(vault, manifest, expected_digest=trust.digest(manifest.read_bytes()))
+    expected = trust.digest(target.read_bytes())
+    target.unlink()
+    assert pinned.recovery_status(str(target), expected) == "verified"
+    assert pinned.recovery_status(str(decoy), expected) == "absent"
+    assert pinned.recovery_status(str(target), "0" * 64) == "mismatch"
+    copy = vault / expected[:2] / expected
+    copy.write_bytes(b"damaged!")
+    assert pinned.recovery_status(str(target), expected) == "invalid"
+    copy.unlink()
+    assert pinned.recovery_status(str(target), expected) == "invalid"
+    manifest.write_bytes(b"{}")
+    with pytest.raises(ManifestError):
+        pinned.recovery_status(str(target), expected)
+    assert not target.exists()

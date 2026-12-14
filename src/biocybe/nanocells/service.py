@@ -79,8 +79,12 @@ class NanoService:
     """Un seul producteur par service. Les métriques ne contiennent aucun chemin."""
 
     def __init__(
-        self, config: dict, engine: InflammationEngine, *,
-        memory: ImmuneMemory | None = None, healer: SelfHealer | None = None,
+        self,
+        config: dict,
+        engine: InflammationEngine,
+        *,
+        memory: ImmuneMemory | None = None,
+        healer: SelfHealer | None = None,
     ):
         self.interval = config.get("interval", 5)
         if type(self.interval) is not int or not 1 <= self.interval <= 3600:
@@ -92,7 +96,7 @@ class NanoService:
         self.healer = healer
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="biocybe.nano", daemon=True)
-        self._prior: set[tuple[str, str, str]] = set()
+        self._prior: set[tuple[str, str, str, bool]] = set()
         self._next_inventory = 0.0
         self._exposures: list[DangerSignal] = []
         self._stats = dict(scans=0, emitted=0, active=0, errors=0, limited=0, last_scan=0)
@@ -164,8 +168,7 @@ class NanoService:
                 finding.details["decoy_corroborated"] = True
         return findings, changed
 
-    def _enrich(self, signal: DangerSignal) -> None:
-        """Consultation locale uniquement. Un pair ne peut confirmer pour le SOC."""
+    def _recovery(self, signal: DangerSignal) -> None:
         details = signal.details
         if "expected_sha256" not in details:
             return
@@ -177,7 +180,11 @@ class NanoService:
             except (OSError, ValueError):
                 self._stats["errors"] += 1
                 details["recovery"] = "invalid"
-        if self.memory is not None and details["observed_sha256"]:
+
+    def _recall(self, signal: DangerSignal) -> None:
+        """Consultation locale uniquement. Un pair ne peut confirmer pour le SOC."""
+        details = signal.details
+        if self.memory is not None and details.get("observed_sha256"):
             try:
                 record = self.memory.recall(details["observed_sha256"], "sha256")
                 if record and record.is_confirmed_malicious:
@@ -265,13 +272,18 @@ class NanoService:
         emitted = []
         seen = set()
         for sig in findings:
+            # Un fichier peut changer plusieurs fois sans revenir à sa référence.
+            # Une confirmation locale arrivée depuis le dernier cycle compte aussi.
+            self._recall(sig)
             key = (
                 sig.kind,
                 sig.entities[0],
-                str(sig.details.get("state", sig.details.get("pid", ""))),
+                sig.details.get("observed_sha256")
+                or str(sig.details.get("state", sig.details.get("pid", ""))),
+                sig.details.get("memory") == "confirmed_malicious",
             )
             if key not in self._prior and key not in seen:
-                self._enrich(sig)
+                self._recovery(sig)
                 self.engine.ingest(sig)
                 emitted.append(sig)
             seen.add(key)
@@ -284,8 +296,12 @@ class NanoService:
 
 
 def configured(
-    config: dict, engine: InflammationEngine | None, *, check: bool = False,
-    memory: ImmuneMemory | None = None, healer: SelfHealer | None = None,
+    config: dict,
+    engine: InflammationEngine | None,
+    *,
+    check: bool = False,
+    memory: ImmuneMemory | None = None,
+    healer: SelfHealer | None = None,
 ) -> NanoService | None:
     options = config.get("nanocells", {})
     if not isinstance(options, dict) or type(options.get("enabled", False)) is not bool:

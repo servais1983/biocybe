@@ -2735,7 +2735,10 @@ def cmd_daemon(args: argparse.Namespace) -> int:
 
     try:
         nano = configured(
-            config, inflammation, memory=immune_memory, healer=regen_cfg["healer"] if regen_cfg else None
+            config,
+            inflammation,
+            memory=immune_memory,
+            healer=regen_cfg["healer"] if regen_cfg else None,
         )
     except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
         logger.critical("Démarrage des nanocellules refusé : %s", exc)
