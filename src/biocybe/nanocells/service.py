@@ -17,7 +17,9 @@ from ..inflammation import DangerSignal, InflammationEngine, dir_entity, file_en
 from ..memory import ImmuneMemory
 from ..regeneration import SelfHealer
 from . import behavior
+from .cycles import CycleLog
 from .measurement import Meter
+from .notifications import Changes
 from .profile import load, read_regular
 
 logger = logging.getLogger("biocybe.nanocells")
@@ -107,6 +109,18 @@ class NanoService:
         if db is not None and (not isinstance(db, str) or not db.strip()):
             raise ValueError("Chemin de mesure du pilote invalide")
         self.meter = Meter(Path(db)) if db else None
+        self.file_events = config.get("file_events", False)
+        if type(self.file_events) is not bool or (self.file_events and not self.profile["files"]):
+            raise ValueError("file_events requiert un booléen et des fichiers à surveiller")
+        self._profile_sha = config["sha256"]
+        self._trace_path = config.get("cycle_log")
+        if self._trace_path is not None and (
+            not isinstance(self._trace_path, str) or not self._trace_path.strip()
+        ):
+            raise ValueError("Chemin de trace de recette invalide")
+        self._trace: CycleLog | None = None
+        self._wake = threading.Event()
+        self._watch: Changes | None = None
         self.rust = native()
         self.engine = engine
         self.memory = memory
@@ -116,13 +130,41 @@ class NanoService:
         self._prior: dict[tuple[str, str, str, bool], str] = {}
         self._next_inventory = 0.0
         self._exposures: list[DangerSignal] = []
-        self._stats = dict(scans=0, emitted=0, active=0, errors=0, limited=0, last_scan=0)
+        self._stats = dict(
+            scans=0,
+            emitted=0,
+            active=0,
+            errors=0,
+            limited=0,
+            last_scan=0,
+            events_requested=int(self.file_events),
+            events_active=0,
+            event_scans=0,
+            trace_errors=0,
+        )
 
     def start(self) -> None:
-        self._thread.start()
+        if self._thread.ident is not None:
+            raise RuntimeError("Service déjà démarré")
+        if self._trace_path:
+            try:
+                self._trace = CycleLog(
+                    Path(self._trace_path), self.engine.host, self._profile_sha, self.file_events
+                )
+            except (OSError, ValueError):
+                self._stats["trace_errors"] += 1
+                self._stats["errors"] += 1
+                logger.error("Trace non créée. Choisir un chemin neuf pour une nouvelle recette.")
+        try:
+            self._thread.start()
+        except BaseException:
+            if self._trace:
+                self._trace.close()
+            raise
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         self._thread.join(timeout=5)
         if self._thread.is_alive():
             logger.warning("Arrêt différé de la collecte Nano")
@@ -134,14 +176,78 @@ class NanoService:
             stats["behavior_active"] = len(self.behavior.active)
         return stats
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _stop_watch(self) -> None:
+        watch, self._watch = self._watch, None
+        self._stats["events_active"] = 0
+        if watch:
             try:
-                self.poll()
+                watch.stop()
+            except Exception:
+                self._stats["errors"] += 1
+                logger.exception("Arrêt incomplet des notifications Nano")
+
+    def _loop(self) -> None:
+        try:
+            if self.file_events:
+                try:
+                    self._watch = Changes(
+                        [item["path"] for item in self.profile["files"]], self._wake
+                    )
+                    self._watch.start()
+                    self._stats["events_active"] = 1
+                except Exception:
+                    self._stats["errors"] += 1
+                    self._stop_watch()
+                    logger.exception(
+                        "Notifications Nano indisponibles, collecte périodique maintenue"
+                    )
+            self._collect()
+        finally:
+            self._stop_watch()
+            if self._trace:
+                self._trace.close()
+
+    def _collect(self) -> None:
+        while not self._stop.is_set():
+            cycle_start = time.monotonic()
+            self._wake.clear()
+            before = (self._stats["errors"], self._stats["limited"])
+            emitted = []
+            try:
+                emitted = self.poll()
             except Exception:
                 self._stats["errors"] += 1
                 logger.exception("Échec du cycle des nanocellules")
-            self._stop.wait(self.interval)
+            if self._watch:
+                try:
+                    active = self._watch.healthy()
+                except Exception:
+                    active = False
+                if not active:
+                    self._stats["errors"] += 1
+                    self._stop_watch()
+                    logger.warning("Notifications interrompues, collecte périodique maintenue")
+            if self._trace:
+                healthy = before == (self._stats["errors"], self._stats["limited"]) and (
+                    not self.file_events or self._watch is not None
+                )
+                try:
+                    self._trace.record(emitted, healthy)
+                except (OSError, ValueError):
+                    self._stats["trace_errors"] += 1
+                    self._stats["errors"] += 1
+                    logger.exception("Trace interrompue, collecte maintenue")
+                    try:
+                        self._trace.close()
+                    except OSError:
+                        logger.warning("Échec de fermeture de la trace")
+                    self._trace = None
+            if self._stop.is_set():
+                break
+            if self._wake.wait(self.interval) and not self._stop.is_set():
+                # Un seul producteur et au plus dix réveils par seconde, même en rafale.
+                if not self._stop.wait(max(0.01, cycle_start + 0.1 - time.monotonic())):
+                    self._stats["event_scans"] += 1
 
     def _files(self) -> tuple[list[DangerSignal], set[str]]:
         findings = []

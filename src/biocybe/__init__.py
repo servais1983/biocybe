@@ -32,7 +32,7 @@ Auteur : BioCybe Team
 Licence : MIT
 """
 
-__version__ = "0.3.0rc4"
+__version__ = "0.3.0rc5"
 __author__ = "BioCybe Team"
 
 # Aucun import eager au niveau du package : chaque sous-module doit être

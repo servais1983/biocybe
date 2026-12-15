@@ -137,25 +137,49 @@ def load(config: dict) -> dict:
     return validate(checked(config["publisher"], PURPOSE, json.loads(data)))
 
 
-def configure(profile: Path, public: Path, out: Path) -> dict:
+def configure(
+    profile: Path,
+    public: Path,
+    out: Path,
+    *,
+    file_events: bool = False,
+    cycle_log: Path | None = None,
+    interval: int = 5,
+) -> dict:
     """Crée une configuration indépendante sans changer le service installé."""
     import yaml
 
     raw = read_regular(profile, MAX_POLICY)
     publisher = read_regular(public, 256).decode("ascii").strip()
-    validate(checked(publisher, PURPOSE, json.loads(raw)))
+    policy = validate(checked(publisher, PURPOSE, json.loads(raw)))
+    if type(interval) is not int or not 1 <= interval <= 3600:
+        raise ValueError("Période comprise entre 1 et 3600 secondes requise")
+    if type(file_events) is not bool or (file_events and not policy["files"]):
+        raise ValueError("Les notifications nécessitent des fichiers de référence")
     options = {
         "enabled": True,
         "profile": str(profile.absolute()),
         "publisher": publisher,
         "sha256": digest(raw),
-        "interval": 5,
+        "interval": interval,
     }
+    journal = Path("db/nano/incidents.jsonl")
+    if file_events:
+        options["file_events"] = True
+    if cycle_log is not None:
+        journal = cycle_log.with_name(cycle_log.name + ".incidents")
+        for path in (cycle_log, journal):
+            if os.path.lexists(path) or not path.parent.is_dir() or path.resolve() == out.resolve():
+                raise ValueError(
+                    "Prévoir des fichiers neufs et distincts pour la trace, le journal et la configuration"
+                )
+        options["cycle_log"] = str(cycle_log.absolute())
+        journal = journal.absolute()
     config = {
         "cells": {"autoload": False},
         "inflammation": {
             "enabled": True,
-            "store_path": "db/nano/incidents.jsonl",
+            "store_path": str(journal),
             "focus_seconds": 60,
             "focus_max_updates": 20,
             "nk_on_systemic": False,

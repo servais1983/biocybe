@@ -12,6 +12,7 @@ from typing import Any
 from ..pilot.dfir import Journal, label
 from ..pilot.sequences import KINDS
 from ..pilot.trust import digest, encode
+from .cycles import assess
 from .profile import read_regular
 
 
@@ -23,7 +24,11 @@ def evaluate(
     min_precision: float | None = None,
     min_recall: float | None = None,
     max_delay_ms: int | None = None,
+    cycles: Path | None = None,
+    max_gap_ms: int | None = None,
 ) -> dict[str, Any]:
+    if (cycles is None) != (max_gap_ms is None):
+        raise ValueError("Indiquer ensemble --cycles et --max-gap-ms")
     if kind is not None and kind not in KINDS:
         raise ValueError("Type de signal Nano inconnu")
     if any(n is not None and not 0 <= n <= 1 for n in (min_precision, min_recall)) or (
@@ -56,6 +61,7 @@ def evaluate(
         raise ValueError("Journal illisible par endroits")
     times = []
     seen: dict[str, str] = {}
+    signals: dict[str, str] = {}
     hosts = set()
     for incident, entries in data.rows.items():
         timeline = data.timeline(incident)
@@ -74,19 +80,35 @@ def evaluate(
                     if seen[sid] != fingerprint:
                         raise ValueError("Identifiant de signal contradictoire")
                     continue
+                signals[sid] = s["kind"]
                 seen[sid] = fingerprint
                 times.append(int(s["timestamp"] * 1000))
     if len(hosts) > 1:
         raise ValueError("Séparer les journaux de chaque hôte")
+    coverage: dict[str, Any] = {"status": "unverified", "unobserved": None}
+    unknown: dict[str, str] = {}
+    if cycles is not None and max_gap_ms is not None:
+        coverage, unknown = assess(cycles, rows, hosts, signals, kind, max_gap_ms)
     times.sort()
     totals = dict(tp=0, tn=0, fp=0, fn=0)
     latency = []
-    details = []
+    details: list[dict[str, Any]] = []
     used = 0
     for row in rows:
         start = row["start_ms"]
         i, j = bisect_left(times, start), bisect_left(times, row["end_ms"])
         used += j - i
+        if row["id"] in unknown:
+            details.append(
+                {
+                    "id": row["id"],
+                    "result": "unknown",
+                    "reason": unknown[row["id"]],
+                    "signals": j - i,
+                    "first_ms": None,
+                }
+            )
+            continue
         observed = j > i
         guess = ("t" if observed == row["positive"] else "f") + ("p" if observed else "n")
         totals[guess] += 1
@@ -96,18 +118,20 @@ def evaluate(
         details.append({"id": row["id"], "result": guess, "signals": j - i, "first_ms": delay})
     tp, fp = totals["tp"], totals["fp"]
     precision = tp / (tp + fp) if tp + fp else None
-    recall = tp / (tp + totals["fn"])
+    recall = tp / (tp + totals["fn"]) if tp + totals["fn"] else None
     p95 = sorted(latency)[math.ceil(0.95 * len(latency)) - 1] if latency else None
-    failures = []
+    failures = ["coverage"] if unknown else []
     if min_precision is not None and (precision is None or precision < min_precision):
         failures.append("precision")
-    if min_recall is not None and recall < min_recall:
+    if min_recall is not None and (recall is None or recall < min_recall):
         failures.append("recall")
     if max_delay_ms is not None and (p95 is None or p95 > max_delay_ms):
         failures.append("delay_p95_ms")
     return {
         "ok": not failures,
         "failed_targets": failures,
+        "coverage": coverage,
+        "validated": not failures and coverage["status"] == "complete",
         "kind": kind,
         "truth_sha256": digest(raw),
         "journal_sha256": data.sha256,
@@ -115,7 +139,7 @@ def evaluate(
         "precision": precision,
         "recall": recall,
         "delay_p95_ms": p95,
-        "false_positive_rate": fp / (fp + totals["tn"]),
+        "false_positive_rate": fp / (fp + totals["tn"]) if fp + totals["tn"] else None,
         "outside_windows": len(times) - used,
         "windows": details,
     }

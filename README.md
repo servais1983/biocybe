@@ -8,7 +8,7 @@ Ses capteurs relient les changements de fichiers aux processus et connexions
 observés. Les analystes peuvent vérifier ces liens, signer un dossier DFIR
 et contrôler la restauration d’un fichier depuis une copie approuvée.
 
-Version 0.3.0rc4 · Licence MIT · Python 3.10 à 3.13 · Linux / Windows / macOS
+Version 0.3.0rc5 · Licence MIT · Python 3.10 à 3.13 · Linux / Windows / macOS
 
 ---
 
@@ -32,6 +32,20 @@ Le [guide de recette 0.3.0rc4](docs/RECETTE_RC4.md) couvre les sources
 Sysmon et ECS Linux, l’évaluation indépendante, le contrôle des capteurs,
 les profils statistiques signés et la vérification des restaurations.
 Pour l’essai sur site, conserver les protections en place.
+
+## Détecter un changement entre deux lectures
+
+Avec le module Rust installé, comparer deux capteurs sur les mêmes fichiers
+temporaires. Un capteur lit toutes les secondes. Le second peut aussi se
+réveiller sur une notification du système. La comparaison dure environ 40 s.
+
+```bash
+biocybe nano benchmark --rounds 12 --out essai.json
+```
+
+Le [protocole de la RC5](docs/RECETTE_RC5.md) décrit les écritures de
+250 ms et 1 250 ms, le contrôle du fichier effectivement observé et les
+fenêtres sans collecte suffisante. Les notifications restent facultatives.
 
 ## Pilote 0.3 · Enquêtes et collecte sur deux serveurs
 
