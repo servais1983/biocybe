@@ -163,7 +163,7 @@ def configure(
         "sha256": digest(raw),
         "interval": interval,
     }
-    journal = Path("db/nano/incidents.jsonl")
+    store_path = "db/nano/incidents.jsonl"
     if file_events:
         options["file_events"] = True
     if cycle_log is not None:
@@ -174,12 +174,12 @@ def configure(
                     "Prévoir des fichiers neufs et distincts pour la trace, le journal et la configuration"
                 )
         options["cycle_log"] = str(cycle_log.absolute())
-        journal = journal.absolute()
+        store_path = str(journal.absolute())
     config = {
         "cells": {"autoload": False},
         "inflammation": {
             "enabled": True,
-            "store_path": str(journal),
+            "store_path": store_path,
             "focus_seconds": 60,
             "focus_max_updates": 20,
             "nk_on_systemic": False,
