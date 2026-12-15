@@ -10,9 +10,16 @@ profondeur : detecter, apprendre, neutraliser et **regenerer** apres une
 attaque. Concu comme une alternative transparente et auditable aux EDR
 commerciaux fermes, pour les SOC d'entreprise, MSSP et equipes securite.
 
-Version 0.3.0rc2 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
+Version 0.3.0rc3 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
 
 ---
+
+## Pilote 0.3 · Enquêtes et collecte sur deux serveurs
+
+Le [guide SOC](docs/SOC.md) explique comment attribuer une enquête, examiner
+les signaux Nano et documenter une décision. Les postes peuvent alimenter
+deux collecteurs. La commande `fleet watch` consulte automatiquement le secours
+en cas de panne du principal. Seul le principal accepte les décisions de l’équipe.
 
 ## Pilote 0.3 · Plusieurs clients et continuité de collecte
 
@@ -25,7 +32,7 @@ une sauvegarde signée. Le mode à un seul parc reste disponible.
 Le [guide du pilote](docs/ADAPTIVE.md) explique comment mesurer le comportement
 local, rapprocher les avis signés et les observations de plusieurs postes,
 exporter un dossier DFIR vérifiable et restaurer un fichier sur approbation.
-Les nouvelles mesures sont facultatives. La console reste en lecture seule.
+Les nouvelles mesures sont facultatives. Le jeton de supervision reste en lecture seule.
 
 ## Essayer les nanocellules Rust
 

@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import forward
+from . import forward, soc
 from .fleet import Fleet, create_app
 from .trust import save_new
 
@@ -45,10 +45,25 @@ class Directory:
             if (
                 not SLUG.fullmatch(tenant)
                 or not isinstance(spec, dict)
-                or set(spec) - {"admin_env", "splunk", "soar"}
+                or set(spec) - {"admin_env", "splunk", "soar", "users", "replica_env"}
             ):
                 raise ValueError("Définition de client incorrecte")
             variables = [spec.get("admin_env")]
+            users = spec.get("users", {})
+            if not isinstance(users, dict) or len(users) > 64:
+                raise ValueError("Liste de comptes incorrecte")
+            for name, user in users.items():
+                if (
+                    not soc.ACTOR.fullmatch(name)
+                    or name == "admin"
+                    or not isinstance(user, dict)
+                    or set(user) != {"role", "token_env"}
+                    or user["role"] not in soc.ROLES
+                ):
+                    raise ValueError("Compte SOC incorrect")
+                variables.append(user["token_env"])
+            if "replica_env" in spec:
+                variables.append(spec["replica_env"])
             for target in ("splunk", "soar"):
                 if target not in spec:
                     continue
@@ -99,12 +114,32 @@ class Directory:
 
         mounts = {}
         secrets = set()
-        for tenant, spec in self.clients.items():
-            token = os.environ.get(spec["admin_env"], "")
-            if token in secrets:
-                raise ValueError("Jeton de consultation partagé entre clients")
+
+        def credential(name: str) -> str:
+            token = os.getenv(name, "")
+            if (
+                len(token) < 40
+                or not token.isascii()
+                or not token.isprintable()
+                or token.strip() != token
+                or token in secrets
+            ):
+                raise ValueError("Jeton absent, invalide ou partagé entre comptes ou clients")
             secrets.add(token)
-            mounts["/t/" + tenant] = create_app(self.open(tenant), token)
+            return token
+
+        for tenant, spec in self.clients.items():
+            users = {
+                name: (user["role"], credential(user["token_env"]))
+                for name, user in spec.get("users", {}).items()
+            }
+            replica = credential(spec["replica_env"]) if "replica_env" in spec else None
+            mounts["/t/" + tenant] = create_app(
+                self.open(tenant),
+                credential(spec["admin_env"]),
+                users=users,
+                replica_secret=replica,
+            )
         return DispatcherMiddleware(NotFound(), mounts)
 
     def deliver(self, tenant: str, target: str, limit: int, ca: str | None) -> dict[str, Any]:

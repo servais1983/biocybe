@@ -77,6 +77,9 @@ def register(parsers: Any) -> None:
         "verify-backup",
         "recover",
         "relay",
+        "mirror",
+        "watch",
+        "sync-reviews",
         "enroll",
         "rotate",
         "revoke",
@@ -95,15 +98,23 @@ def register(parsers: Any) -> None:
             p.add_argument(
                 "--private" if action == "backup" else "--public", type=Path, required=True
             )
-        if action not in ("report", "relay", "benchmark", "demo", "verify-backup"):
+        if action not in (
+            "report",
+            "relay",
+            "mirror",
+            "watch",
+            "benchmark",
+            "demo",
+            "verify-backup",
+        ):
             source = p.add_mutually_exclusive_group()
             source.add_argument("--db", type=Path)
             source.add_argument("--registry", type=Path, help="Registre JSON des clients")
             if action != "serve":
                 p.add_argument("--tenant", help="Identifiant du client")
-        if action in ("enroll", "rotate", "revoke", "report", "relay"):
+        if action in ("enroll", "rotate", "revoke", "report", "relay", "mirror"):
             p.add_argument("--node", required=True)
-        if action in ("report", "forward", "relay"):
+        if action in ("report", "forward", "relay", "mirror", "watch", "sync-reviews"):
             p.add_argument("--url", required=action != "forward")
             p.add_argument("--ca", help="Fichier PEM de confiance")
         if action in ("forward", "ecs"):
@@ -113,19 +124,32 @@ def register(parsers: Any) -> None:
         if action == "correlate":
             p.add_argument("--window", type=int, default=900)
             p.add_argument("--minimum", type=int, default=2)
-        if action == "relay":
+        if action in ("mirror", "watch"):
+            p.add_argument("--secondary", required=True)
+            p.add_argument("--secondary-ca", help="Fichier PEM du secours")
+        if action == "watch":
+            p.add_argument("--node")
+            p.add_argument("--incident")
+            p.add_argument("--state", choices=["new", "open", "closed"], default="")
+            p.add_argument("--offset", type=int, default=0)
+        if action in ("mirror", "relay"):
+            p.add_argument(
+                "--context", action="store_true", help="Inclure les faits Nano minimisés"
+            )
             p.add_argument("--outbox", type=Path, required=True)
+        if action in ("relay", "mirror", "sync-reviews"):
             p.add_argument("--batches", type=int, default=16)
+        if action == "relay":
             mode = p.add_mutually_exclusive_group()
             mode.add_argument("--status", action="store_true")
             mode.add_argument("--queue-only", action="store_true")
             mode.add_argument("--flush-only", action="store_true")
-        if action in ("report", "relay"):
+        if action in ("report", "relay", "mirror"):
             p.add_argument(
                 "--link-files", action="store_true", help="Joindre les jetons HMAC des signaux Nano"
             )
             journal(p)
-        if action == "report":
+        if action in ("report", "mirror"):
             p.add_argument(
                 "--heartbeat",
                 type=Path,
@@ -152,6 +176,51 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
         from .benchmark import benchmark
 
         return benchmark(args.agents, args.workers)
+    if action in ("mirror", "watch", "sync-reviews"):
+        from . import ha
+        from .tenants import Directory
+
+        if action == "watch":
+            return ha.watch(
+                args.url,
+                args.secondary,
+                os.getenv("BIOCYBE_SOC_TOKEN", ""),
+                os.getenv("BIOCYBE_SOC_SECONDARY_TOKEN", ""),
+                ca=args.ca,
+                secondary_ca=args.secondary_ca,
+                node=args.node,
+                incident=args.incident,
+                state=args.state,
+                offset=args.offset,
+            )
+        if action == "sync-reviews":
+            if not args.registry or not args.tenant:
+                raise ValueError("Indiquer --registry et --tenant pour la réplication")
+            directory = Directory(args.registry)
+            if "replica_env" in directory.clients.get(args.tenant, {}):
+                raise ValueError("Réplication sortante interdite depuis le secours")
+            return ha.sync_reviews(
+                directory.open(args.tenant, readonly=True),
+                args.url,
+                os.getenv("BIOCYBE_REPLICA_TOKEN", ""),
+                args.ca,
+                args.batches,
+            )
+        return ha.mirror(
+            args.journal,
+            args.heartbeat,
+            args.outbox,
+            args.node,
+            args.url,
+            args.secondary,
+            os.getenv("BIOCYBE_AGENT_TOKEN", ""),
+            os.getenv("BIOCYBE_SECONDARY_TOKEN", ""),
+            ca=args.ca,
+            secondary_ca=args.secondary_ca,
+            batches=args.batches,
+            context=args.context,
+            secret=os.getenv("BIOCYBE_CORRELATION_KEY", "") if args.link_files else None,
+        )
     if action == "relay":
         from .relay import Relay
 
@@ -164,7 +233,8 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
             {}
             if args.flush_only
             else relay.stage(
-                os.environ.get("BIOCYBE_CORRELATION_KEY", "") if args.link_files else None
+                os.environ.get("BIOCYBE_CORRELATION_KEY", "") if args.link_files else None,
+                context=args.context,
             )
         )
         result = (

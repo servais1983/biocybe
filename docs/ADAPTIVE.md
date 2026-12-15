@@ -1,4 +1,4 @@
-# BioCybe 0.3.0rc2 · Guide du pilote
+# BioCybe 0.3.0rc3 · Guide du pilote
 
 Le pilote observe un poste et rassemble des pistes pour l’analyste. La console
 ne donne aucun ordre aux agents. Les fonctions de restauration se lancent à la
@@ -28,6 +28,7 @@ nanocells:
   # Conserver ici les paramètres générés par nano configure.
   behavior:
     enabled: true
+    joint: false  # passer à true pour les hausses conjointes
     db: db/nano/behavior.sqlite
   pilot_db: db/nano/pilot.sqlite
 memory:
@@ -206,4 +207,4 @@ automatiquement une opération interrompue.
    sort du périmètre, si la restauration diverge ou si une action inattendue se
    produit. Révoquer les jetons, arrêter les tâches et appliquer le plan de
    conservation. Le [guide multiclient](CONTINUITY.md) décrit le cloisonnement
-   et la reprise. La bascule automatique entre serveurs reste à valider et à développer.
+   et la reprise. Le [guide SOC](SOC.md) décrit les essais de bascule entre deux collecteurs.

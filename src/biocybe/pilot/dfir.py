@@ -57,6 +57,8 @@ def _nano_facts(signal: dict[str, Any]) -> dict[str, Any]:
                 type(details.get(k)) in (int, float) and 0 <= details[k] <= 10**12 for k in fields
             ):
                 facts["behavior"] = {k: details[k] for k in ("metric", *fields)}
+                if details.get("joint") is True:
+                    facts["behavior"]["joint"] = True
         if details.get("decoy_corroborated") is True:
             facts["decoy_corroborated"] = True
     return {"nano": facts}
@@ -285,6 +287,8 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
             notes = ["Observation seule"]
             notes.extend(labels[nano[k]] for k, labels in NANO_FACTS.items() if k in nano)
             if fact := nano.get("behavior"):
+                if fact.get("joint"):
+                    notes.append("Seuil conjoint sur plusieurs métriques")
                 metric = {
                     "processes": "Processus",
                     "memory_percent": "Mémoire (%)",

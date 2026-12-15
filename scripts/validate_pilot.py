@@ -48,7 +48,7 @@ def main() -> int:
     sources = [
         *sorted((ROOT / "src/biocybe").rglob("*.py")),
         ROOT / "native/windows/agent.c",
-        ROOT / "src/biocybe/pilot/views/fleet.html",
+        *sorted((ROOT / "src/biocybe/pilot/views").glob("*.html")),
         ROOT / "pyproject.toml",
         ROOT / "config/biocybe.yaml",
         Path(__file__).resolve(),
@@ -91,6 +91,7 @@ def main() -> int:
                 "Windows SCM",
                 "Linux BCC",
                 "Splunk et SOAR réels",
+                "deux collecteurs sur des machines distinctes",
                 "revue indépendante",
                 "pilote entreprise",
             ],

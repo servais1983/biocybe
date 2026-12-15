@@ -1,0 +1,21 @@
+[Unit]
+Description=BioCybe - collecte vers deux serveurs
+After=network.target
+
+[Service]
+Type=oneshot
+User=biocybe
+Group=biocybe
+WorkingDirectory=/var/lib/biocybe-relay
+EnvironmentFile=/etc/biocybe/mirror.env
+ExecStart=/opt/biocybe/.venv/bin/biocybe fleet mirror --node ${BIOCYBE_NODE} --url ${BIOCYBE_FLEET_URL} --secondary ${BIOCYBE_SECONDARY_URL} --journal ${BIOCYBE_JOURNAL} --heartbeat ${BIOCYBE_HEARTBEAT_FILE} --outbox /var/lib/biocybe-relay/mirror --batches 8
+TimeoutStartSec=150
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/biocybe-relay

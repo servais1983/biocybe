@@ -49,7 +49,14 @@ def post(
                     raise ValueError(f"Envoi refusé (HTTP {response.status_code})")
                 if not json_ack:
                     return {}
-                data = json.loads(response.raw.read(16385, decode_content=True))
+                # iter_content traduit aussi les coupures après les en-têtes HTTP
+                # en erreurs de transport requests. Ne valider aucun préfixe isolé.
+                content = bytearray()
+                for block in response.iter_content(4096):
+                    content.extend(block)
+                    if len(content) > 16384:
+                        raise ValueError("Accusé de réception trop volumineux")
+                data = json.loads(content)
                 if not isinstance(data, dict):
                     raise ValueError("Accusé de réception invalide")
                 return data

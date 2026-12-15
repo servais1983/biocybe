@@ -5,6 +5,12 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Pilote 0.3.0rc3
+
+- [Enquêtes SOC](docs/SOC.md) avec comptes nominatifs, attribution, notes, clôture et réouverture.
+- Double collecte HTTPS, bascule de lecture en ligne de commande et réplication différée des décisions.
+- Hausses conjointes facultatives, chronologie Nano minimisée et pistes de rapprochement à examiner.
+
 ### Pilote 0.3.0rc2
 
 - Registre et session par client, export ECS et dossier DFIR associés au parc.

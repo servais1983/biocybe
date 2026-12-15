@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import forward
+from . import forward, sequences
 from .correlation import sightings
 from .fleet import alert_record, valid_node, validate_events
 from .trust import digest, encode, save_new
@@ -83,7 +83,7 @@ class Relay:
         with closing(self._connect()) as db:
             return int(db.execute("SELECT count(*) FROM pending").fetchone()[0])
 
-    def stage(self, secret: str | None = None) -> dict[str, Any]:
+    def stage(self, secret: str | None = None, *, context: bool = False) -> dict[str, Any]:
         """Traite une page. Laisse la première ligne incomplète ou illisible à relire."""
         if secret is not None and len(secret) < 32:
             raise ValueError("Clé de rapprochement absente ou trop courte")
@@ -121,10 +121,12 @@ class Relay:
                         or type(inc["updated_at"]) not in (int, float)
                     ):
                         raise ValueError("Transition incorrecte")
-                    payload = {
+                    payload: dict[str, list] = {
                         "alerts": [alert_record(inc)],
                         "sightings": sightings([inc], secret) if secret else [],
                     }
+                    if context:
+                        payload["facts"] = sequences.extract(inc)
                     validate_events(payload, now)
                     blob = encode(payload)
                 except (
@@ -156,25 +158,29 @@ class Relay:
         with closing(self._connect()) as db:
             for _ in range(limit):
                 batch: dict[str, list] = {"alerts": [], "sightings": []}
-                sequences = []
+                ids = []
                 for seq, raw in db.execute(
                     "SELECT seq,payload FROM pending ORDER BY seq LIMIT 64"
                 ).fetchall():
                     item = json.loads(raw)
                     if (
                         not isinstance(item, dict)
-                        or set(item) != {"alerts", "sightings"}
+                        or set(item) - {"facts"} != {"alerts", "sightings"}
                         or not isinstance(item["alerts"], list)
                         or len(item["alerts"]) != 1
                     ):
                         raise ValueError("Entrée de file invalide")
                     validate_events(item, int(time.time()))
+                    if len(batch.get("facts", [])) + len(item.get("facts", [])) > 64:
+                        break
                     if len(batch["sightings"]) + len(item["sightings"]) > 64:
                         break
                     batch["alerts"].extend(item["alerts"])
                     batch["sightings"].extend(item["sightings"])
-                    sequences.append(seq)
-                if not sequences:
+                    if item.get("facts"):
+                        batch.setdefault("facts", []).extend(item["facts"])
+                    ids.append(seq)
+                if not ids:
                     break
                 validate_events(batch, int(time.time()))
                 ack = forward.post(
@@ -186,11 +192,11 @@ class Relay:
                 if (
                     ack.get("receipt") != digest(encode([self.node, batch]))
                     or type(ack.get("accepted")) is not int
-                    or not 0 <= ack["accepted"] <= len(sequences)
+                    or not 0 <= ack["accepted"] <= len(ids)
                 ):
                     raise ValueError("Acquittement de l'historique invalide")
                 with db:
-                    db.executemany("DELETE FROM pending WHERE seq=?", [(seq,) for seq in sequences])
-                sent += len(sequences)
+                    db.executemany("DELETE FROM pending WHERE seq=?", [(seq,) for seq in ids])
+                sent += len(ids)
                 added += ack["accepted"]
         return {"acknowledged": sent, "inserted": added, "pending": self.depth()}
