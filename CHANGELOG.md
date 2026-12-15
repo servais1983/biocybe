@@ -5,6 +5,12 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Attribution des observations Nano
+
+- Vérification de l’instance de processus autour de la lecture des connexions TCP.
+- Liens fichier, processus et connexion dans le dossier DFIR et dans la console avec `--link-activity` sur les relais. Mettre à jour les collecteurs en premier.
+- Signalement des rapprochements ambigus, incomplets ou contradictoires. Les anciennes chronologies restent lisibles.
+
 ### Pilote 0.3.0rc3
 
 - [Enquêtes SOC](docs/SOC.md) avec comptes nominatifs, attribution, notes, clôture et réouverture.

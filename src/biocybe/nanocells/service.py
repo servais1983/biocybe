@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -58,15 +59,24 @@ def _processes() -> list[tuple[int, str]]:
     return result
 
 
-def _connections(pid: int, expected_path: str) -> list[str]:
+def _process_sample(pid: int, expected_path: str) -> tuple[float, list[str] | None] | None:
+    """Relire l'identité autour de la collecte, sans réutiliser le cache de process_iter."""
     proc = psutil.Process(pid)
-    if os.path.normcase(proc.exe()) != expected_path:
-        return []
+    started = proc.create_time()
+    if not math.isfinite(started) or started <= 0 or os.path.normcase(proc.exe()) != expected_path:
+        return None
     query = getattr(proc, "net_connections", None) or proc.connections
-    peers = [
-        c.raddr.ip for c in query(kind="tcp") if c.status == psutil.CONN_ESTABLISHED and c.raddr
-    ]
-    return peers if proc.is_running() else []
+    try:
+        peers = [
+            c.raddr.ip for c in query(kind="tcp") if c.status == psutil.CONN_ESTABLISHED and c.raddr
+        ]
+    except (OSError, psutil.AccessDenied):
+        # Conserver le constat sur le processus même si les sockets sont inaccessibles.
+        peers = None
+    after = psutil.Process(pid)
+    if after.create_time() != started or os.path.normcase(after.exe()) != expected_path:
+        return None
+    return started, peers
 
 
 def _inventory() -> list[tuple[str, str]]:
@@ -103,7 +113,7 @@ class NanoService:
         self.healer = healer
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="biocybe.nano", daemon=True)
-        self._prior: set[tuple[str, str, str, bool]] = set()
+        self._prior: dict[tuple[str, str, str, bool], str] = {}
         self._next_inventory = 0.0
         self._exposures: list[DangerSignal] = []
         self._stats = dict(scans=0, emitted=0, active=0, errors=0, limited=0, last_scan=0)
@@ -218,6 +228,14 @@ class NanoService:
         matches = self.rust.sentinel(paths, _processes())
         self._stats["limited"] += max(0, len(matches) - 32)
         for pid, path in matches[:32]:
+            try:
+                sample = _process_sample(pid, path)
+            except (OSError, psutil.Error):
+                sample = None
+            if sample is None:
+                self._stats["errors"] += 1
+                continue
+            started, peers = sample
             entities = (file_entity(path),)
             findings.append(
                 _signal(
@@ -227,13 +245,13 @@ class NanoService:
                     entities,
                     "Exécutable en cours au chemin modifié",
                     pid=pid,
+                    process_created_at=started,
                 )
             )
-            try:
-                count = self.rust.network(_connections(pid, path))
-            except (OSError, psutil.Error):
+            if peers is None:
                 self._stats["errors"] += 1
                 continue
+            count = self.rust.network(peers)
             if count:
                 findings.append(
                     _signal(
@@ -243,6 +261,7 @@ class NanoService:
                         entities,
                         "Connexion TCP établie hors boucle locale au chemin modifié",
                         pid=pid,
+                        process_created_at=started,
                         connections=count,
                     )
                 )
@@ -303,23 +322,39 @@ class NanoService:
                 self._stats["errors"] += 1
                 logger.exception("Profil comportemental indisponible")
         emitted = []
-        seen = set()
+        seen: dict[tuple[str, str, str, bool], str] = {}
+        files: dict[str, str] = {}
+        instances: dict[tuple[str, int, float], str] = {}
         for sig in findings:
             # Un fichier peut changer plusieurs fois sans revenir à sa référence.
             # Une confirmation locale arrivée depuis le dernier cycle compte aussi.
             self._recall(sig)
+            entity = sig.entities[0]
+            details = sig.details
+            identity = details.get("observed_sha256") or str(details.get("state", ""))
+            # Les sondes produisent le fichier, puis chaque processus et ses sockets.
+            # Une nouvelle version du fichier ou un PID recyclé ouvre une autre chaîne.
+            if sig.kind in ("process_path_drift", "drift_connection"):
+                instance = (entity, details["pid"], details["process_created_at"])
+                parent = files[entity] if sig.kind == "process_path_drift" else instances[instance]
+                details["parent_signal_id"] = parent
+                identity = f"{parent}:{instance[1]}:{instance[2]}"
             key = (
                 sig.kind,
-                sig.entities[0],
-                sig.details.get("observed_sha256")
-                or str(sig.details.get("state", sig.details.get("pid", ""))),
-                sig.details.get("memory") == "confirmed_malicious",
+                entity,
+                identity,
+                details.get("memory") == "confirmed_malicious",
             )
-            if key not in self._prior and key not in seen:
+            previous = seen.get(key) or self._prior.get(key)
+            if previous is None:
                 self._recovery(sig)
                 self.engine.ingest(sig)
                 emitted.append(sig)
-            seen.add(key)
+            seen[key] = previous or sig.signal_id
+            if sig.kind == "integrity_change":
+                files[entity] = seen[key]
+            elif sig.kind == "process_path_drift":
+                instances[instance] = seen[key]
         self._prior = seen
         # La décroissance seule ne signifie pas que le fichier est revenu à
         # sa référence. Le maintien expire si le collecteur cesse de répondre.

@@ -136,6 +136,11 @@ def register(parsers: Any) -> None:
             p.add_argument(
                 "--context", action="store_true", help="Inclure les faits Nano minimisés"
             )
+            p.add_argument(
+                "--link-activity",
+                action="store_true",
+                help="Inclure le contexte Nano et les liens fichier, processus et connexion",
+            )
             p.add_argument("--outbox", type=Path, required=True)
         if action in ("relay", "mirror", "sync-reviews"):
             p.add_argument("--batches", type=int, default=16)
@@ -219,6 +224,7 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
             secondary_ca=args.secondary_ca,
             batches=args.batches,
             context=args.context,
+            link_activity=args.link_activity,
             secret=os.getenv("BIOCYBE_CORRELATION_KEY", "") if args.link_files else None,
         )
     if action == "relay":
@@ -235,6 +241,7 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
             else relay.stage(
                 os.environ.get("BIOCYBE_CORRELATION_KEY", "") if args.link_files else None,
                 context=args.context,
+                link_activity=args.link_activity,
             )
         )
         result = (

@@ -16,6 +16,13 @@ Version 0.3.0rc3 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
 
 ## Pilote 0.3 · Enquêtes et collecte sur deux serveurs
 
+Lorsque plusieurs programmes changent dans le même dossier, quelle
+instance de processus possédait la connexion observée ? Les nanocellules
+relient trois observations par leurs identifiants. Le [guide SOC](docs/SOC.md)
+décrit l’option `--link-activity`, les limites de l’attribution et la
+vérification dans le dossier DFIR signé. Mettre à jour les collecteurs
+avant d’activer l’option sur les relais.
+
 Le [guide SOC](docs/SOC.md) explique comment attribuer une enquête, examiner
 les signaux Nano et documenter une décision. Les postes peuvent alimenter
 deux collecteurs. La commande `fleet watch` consulte automatiquement le secours

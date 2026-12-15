@@ -1,0 +1,83 @@
+"""Liens Nano dans un seul incident. Les références restent opaques pour le collecteur."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+WINDOW = 300
+FILE = "integrity_change"
+PROCESS = "process_path_drift"
+CONNECTION = "drift_connection"
+SOURCES = {FILE: "nano.integrity", PROCESS: "nano.sentinel", CONNECTION: "nano.network"}
+SIGNAL_ID = re.compile(r"[0-9a-f]{12}")
+LIMIT = 20
+CAUTION = (
+    "Le capteur associe un chemin à une instance de processus et à ses connexions TCP. "
+    "Ces observations ne prouvent ni le chargement du contenu modifié ni une attaque."
+)
+
+
+def valid_context(kind: str, sid: str, ctx: Any) -> bool:
+    if not isinstance(ctx, dict) or not SIGNAL_ID.fullmatch(sid):
+        return False
+    if kind == FILE:
+        return set(ctx) == {"modified"} and ctx["modified"] is True
+    return (
+        kind in (PROCESS, CONNECTION)
+        and set(ctx) == {"parent"}
+        and isinstance(ctx["parent"], str)
+        and bool(SIGNAL_ID.fullmatch(ctx["parent"]))
+        and ctx["parent"] != sid
+    )
+
+
+def project(signal: dict) -> dict:
+    """Liste fermée. Une référence invalide ne doit pas devenir un champ de texte libre."""
+    kind = signal["kind"]
+    details = signal.get("details")
+    if (
+        signal.get("observe_only") is not True
+        or signal["source"] != SOURCES.get(kind)
+        or not isinstance(details, dict)
+    ):
+        return {}
+    if kind == FILE:
+        ctx = {"modified": details.get("state") == "modified"}
+    else:
+        ctx = {"parent": details.get("parent_signal_id")}
+    return ctx if valid_context(kind, signal["signal_id"], ctx) else {}
+
+
+def resolve(facts: list[dict]) -> dict[str, Any]:
+    """Rattacher les références dans les deux sens d'arrivée, jamais au plus proche voisin."""
+    index = {f["signal_id"]: f for f in facts}
+    chains: list[list[str]] = []
+    truncated = False
+    incomplete = outside = 0
+    for end in reversed(facts):
+        if end["kind"] != CONNECTION or not end["context"]:
+            continue
+        proc = index.get(end["context"].get("parent"))
+        start = index.get(proc["context"].get("parent")) if proc else None
+        if (
+            not proc
+            or proc["kind"] != PROCESS
+            or not start
+            or start["kind"] != FILE
+            or start["context"].get("modified") is not True
+            or not start["occurred_ms"] <= proc["occurred_ms"] <= end["occurred_ms"]
+        ):
+            incomplete += 1
+        elif end["occurred_ms"] - start["occurred_ms"] > WINDOW * 1000:
+            outside += 1
+        elif len(chains) >= LIMIT:
+            truncated = True
+        else:
+            chains.append([start["signal_id"], proc["signal_id"], end["signal_id"]])
+    return {
+        "chains": chains,
+        "truncated": truncated,
+        "incomplete": incomplete,
+        "outside_window": outside,
+    }

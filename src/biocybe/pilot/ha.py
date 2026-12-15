@@ -56,6 +56,7 @@ def mirror(
     batches: int = 16,
     secret: str | None = None,
     context: bool = False,
+    link_activity: bool = False,
 ) -> dict[str, Any]:
     _pair(url, secondary, token, backup)
     valid_node(node)
@@ -90,7 +91,7 @@ def mirror(
         try:
             queue = Relay(outbox / (name + ".sqlite"), journal, node, base)
             try:
-                result.update(queue.stage(secret, context=context))
+                result.update(queue.stage(secret, context=context, link_activity=link_activity))
             except (OSError, ValueError, sqlite3.Error):
                 result["status"] = "stage_failed"
             result["pending"] = queue.depth()

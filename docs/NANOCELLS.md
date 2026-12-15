@@ -110,6 +110,19 @@ La sonde utilise les droits du compte courant. Les états transitoires entre deu
 cycles peuvent passer inaperçus. Aucune conclusion de chiffrement, d’exécution
 malveillante ou d’exfiltration ne découle de ces seules observations.
 
+Le capteur relit le chemin de l’exécutable et l’heure de création pour le
+même PID avant et après la lecture des connexions TCP. Si l’identité change
+ou devient inaccessible, il écarte l’échantillon et compte une erreur.
+Si seule la lecture des connexions est refusée, le constat sur le processus
+reste disponible. La précision de l’heure de création dépend du système.
+
+Pendant les cycles successifs, le service conserve les identifiants des
+observations encore actives. Une nouvelle empreinte ou une nouvelle instance
+de processus reçoit de nouvelles références. Une interruption de collecte
+ou un redémarrage peut aussi renouveler les identifiants. Le journal local
+contient le PID et l’heure de création. Le [relais SOC](SOC.md) transmet
+uniquement les références avec `--link-activity`, en plus du contexte minimisé.
+
 ### Avis PyPI
 
 Ajouter `--advisories avis.json` à `nano prepare`. Exemple fictif pour un laboratoire

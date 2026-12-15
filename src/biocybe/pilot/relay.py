@@ -83,7 +83,9 @@ class Relay:
         with closing(self._connect()) as db:
             return int(db.execute("SELECT count(*) FROM pending").fetchone()[0])
 
-    def stage(self, secret: str | None = None, *, context: bool = False) -> dict[str, Any]:
+    def stage(
+        self, secret: str | None = None, *, context: bool = False, link_activity: bool = False
+    ) -> dict[str, Any]:
         """Traite une page. Laisse la première ligne incomplète ou illisible à relire."""
         if secret is not None and len(secret) < 32:
             raise ValueError("Clé de rapprochement absente ou trop courte")
@@ -125,8 +127,8 @@ class Relay:
                         "alerts": [alert_record(inc)],
                         "sightings": sightings([inc], secret) if secret else [],
                     }
-                    if context:
-                        payload["facts"] = sequences.extract(inc)
+                    if context or link_activity:
+                        payload["facts"] = sequences.extract(inc, link_activity=link_activity)
                     validate_events(payload, now)
                     blob = encode(payload)
                 except (
