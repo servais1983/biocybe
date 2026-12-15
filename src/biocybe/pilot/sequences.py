@@ -7,6 +7,8 @@ import sqlite3
 import time
 from typing import Any
 
+from . import activity
+from .activity import WINDOW
 from .dfir import label
 
 KINDS = {
@@ -23,7 +25,6 @@ METRICS = {
     "memory_percent": "Mémoire (%)",
     "sent_kib_s": "Émissions (Kio/s)",
 }
-WINDOW = 300
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS nano_facts(
  node TEXT NOT NULL, signal_id TEXT NOT NULL, incident TEXT NOT NULL,
@@ -35,7 +36,7 @@ CREATE INDEX IF NOT EXISTS facts_by_incident ON nano_facts(node,incident);
 """
 
 
-def extract(inc: dict) -> list[dict]:
+def extract(inc: dict, *, link_activity: bool = False) -> list[dict]:
     """Projeter les champs explicitement autorisés avant mise en file."""
     facts = []
     for signal in inc.get("signals", []):
@@ -51,7 +52,7 @@ def extract(inc: dict) -> list[dict]:
             "incident": inc["incident_id"],
             "ms": int(signal["timestamp"] * 1000),
             "kind": kind,
-            "context": {},
+            "context": activity.project(signal) if link_activity else {},
         }
         details = signal.get("details", {})
         if kind == "behavior_surge":
@@ -84,7 +85,7 @@ def validate(data: dict, now: int) -> None:
             raise ValueError("Fait non rattaché à une alerte valide")
         ctx = item["context"]
         if item["kind"] != "behavior_surge":
-            if ctx != {}:
+            if ctx != {} and not activity.valid_context(item["kind"], item["id"], ctx):
                 raise ValueError("Contexte inattendu")
             continue
         if (
@@ -105,8 +106,17 @@ def validate(data: dict, now: int) -> None:
 
 
 def persist(db: sqlite3.Connection, node: str, items: list[dict]) -> None:
+    # Un ancien envoi sans référence peut être enrichi. Si deux versions
+    # divergent, conserver la trace du conflit même lors d'un nouveau rejeu.
     db.executemany(
-        "INSERT OR IGNORE INTO nano_facts VALUES(?,?,?,?,?,?)",
+        """INSERT INTO nano_facts VALUES(?,?,?,?,?,?)
+        ON CONFLICT(node,signal_id,incident) DO UPDATE SET context=CASE
+        WHEN nano_facts.kind=excluded.kind AND nano_facts.occurred_ms=excluded.occurred_ms
+            AND nano_facts.context='{}' THEN excluded.context
+        ELSE '{"conflict":true}' END
+        WHERE nano_facts.kind IN ('integrity_change','process_path_drift','drift_connection')
+        AND (nano_facts.kind!=excluded.kind OR nano_facts.occurred_ms!=excluded.occurred_ms
+        OR (excluded.context!='{}' AND nano_facts.context!=excluded.context))""",
         [
             (node, i["id"], i["incident"], i["ms"], i["kind"], json.dumps(i["context"]))
             for i in items
@@ -130,29 +140,54 @@ def analyze(db: sqlite3.Connection, node: str, key: str) -> dict[str, Any]:
     )
     truncated = len(signals) > 256
     signals = signals[:256][::-1]
-    matches = []
-    changes = [s for s in signals if s["kind"] == "integrity_change"]
-    processes = [s for s in signals if s["kind"] == "process_path_drift"]
+    links = activity.resolve(signals)
+    truncated |= links["truncated"]
+    index = {s["signal_id"]: s for s in signals}
+    matches: list[dict[str, Any]] = [
+        {
+            "rule": "path_activity",
+            "basis": "sensor_links",
+            "label": "Même chemin et même instance de processus observés par le capteur",
+            "steps": [index[sid] for sid in chain],
+        }
+        for chain in links["chains"]
+    ]
+    # Une référence absente ou contradictoire ne doit jamais être remplacée
+    # par un voisin dans le temps. Réserver cette piste aux anciens faits.
+    changes = [s for s in signals if s["kind"] == activity.FILE]
+    processes = [s for s in signals if s["kind"] == activity.PROCESS]
+    ambiguous = 0
+    candidate = None
     for end in signals:
-        if end["kind"] != "drift_connection":
+        if end["kind"] != activity.CONNECTION or end["context"]:
             continue
-        proc = next(
-            (p for p in reversed(processes) if p["occurred_ms"] <= end["occurred_ms"]), None
-        )
-        if not proc:
+        last = end["occurred_ms"]
+        first = last - WINDOW * 1000
+        paths = [s for s in changes if first <= s["occurred_ms"] <= last]
+        if not paths:
             continue
-        start = next(
-            (s for s in reversed(changes) if s["occurred_ms"] <= proc["occurred_ms"]), None
+        procs = [p for p in processes if paths[0]["occurred_ms"] <= p["occurred_ms"] <= last]
+        if not procs:
+            continue
+        if (
+            len(procs) != 1
+            or (len(paths) > 1 and paths[1]["occurred_ms"] <= procs[0]["occurred_ms"])
+            or paths[0]["context"]
+            or procs[0]["context"]
+        ):
+            ambiguous += 1
+            continue
+        if candidate is None:
+            candidate = [paths[0], procs[0], end]
+    if candidate:
+        matches.append(
+            {
+                "rule": "path_activity",
+                "basis": "time_only",
+                "label": "Proximité temporelle seule · fichier et processus à vérifier",
+                "steps": candidate,
+            }
         )
-        if start and end["occurred_ms"] - start["occurred_ms"] <= WINDOW * 1000:
-            matches.append(
-                {
-                    "rule": "path_activity",
-                    "label": "Intégrité, processus puis connexion dans le même incident",
-                    "steps": [start, proc, end],
-                }
-            )
-            break
     spikes = [s for s in signals if s["kind"] == "behavior_surge"]
     if spikes:
         anchor = spikes[-1]
@@ -193,6 +228,10 @@ def analyze(db: sqlite3.Connection, node: str, key: str) -> dict[str, Any]:
     return {
         "signals": signals,
         "sequences": matches,
+        "activity_incomplete": links["incomplete"],
+        "activity_ambiguous": ambiguous,
+        "activity_conflicts": [s["signal_id"] for s in signals if s["context"].get("conflict")],
+        "activity_outside_window": links["outside_window"],
         "peers": peers[:20],
         "truncated": truncated or len(peers) > 20,
     }

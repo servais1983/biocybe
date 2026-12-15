@@ -31,10 +31,35 @@ def register(parsers: Any) -> None:
     p.add_argument("profile", type=Path)
     p.add_argument("--public", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument(
+        "--file-events",
+        action="store_true",
+        help="Réveiller Nano lors des changements des fichiers du profil",
+    )
+    p.add_argument("--cycle-log", type=Path, help="Nouveau fichier JSONL pour la recette")
+    p.add_argument("--interval", type=int, default=5, help="Période de contrôle en secondes")
     p = actions.add_parser("pilot-report", help="Coût du processus et qualifications locales")
     p.add_argument("--db", type=Path, required=True)
     p.add_argument("--journal", type=Path, required=True)
     p.add_argument("--days", type=int, default=14)
+    p = actions.add_parser("doctor", help="Contrôler la fraîcheur des mesures Nano")
+    p.add_argument("--db", type=Path, required=True)
+    p.add_argument("--max-age", type=int, default=180)
+    p = actions.add_parser("evaluate", help="Évaluer les signaux sur des fenêtres étiquetées")
+    p.add_argument("--journal", type=Path, required=True)
+    p.add_argument("--truth", type=Path, required=True)
+    p.add_argument("--kind")
+    p.add_argument("--min-precision", type=float)
+    p.add_argument("--min-recall", type=float)
+    p.add_argument("--max-delay-ms", type=int)
+    p.add_argument("--cycles", type=Path, help="Trace des cycles de cette session de recette")
+    p.add_argument("--max-gap-ms", type=int, help="Écart maximal entre deux cycles de recette")
+    p = actions.add_parser(
+        "benchmark",
+        help="Comparer les lectures périodiques et les notifications sur les mêmes témoins",
+    )
+    p.add_argument("--rounds", type=int, default=12)
+    p.add_argument("--out", type=Path, required=True)
     actions.add_parser("check", help="Vérifier le profil et inspecter une fois sans publier")
     p = actions.add_parser("self-test", help="Exercice isolé avec deux fichiers temporaires")
     p.add_argument("--cycles", type=int, default=10, help="Cycles au repos, 1 à 10 000")
@@ -122,6 +147,27 @@ def exercise(cycles: int, html: Path | None = None) -> dict[str, Any]:
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     from .profile import approve, prepare
 
+    if args.action == "benchmark":
+        from .benchmark import run
+
+        return run(args.out, args.rounds)
+    if args.action == "doctor":
+        from .evaluation import doctor
+
+        return doctor(args.db, args.max_age)
+    if args.action == "evaluate":
+        from .evaluation import evaluate
+
+        return evaluate(
+            args.journal,
+            args.truth,
+            kind=args.kind,
+            min_precision=args.min_precision,
+            min_recall=args.min_recall,
+            max_delay_ms=args.max_delay_ms,
+            cycles=args.cycles,
+            max_gap_ms=args.max_gap_ms,
+        )
     if args.action == "pilot-report":
         from .measurement import report
 
@@ -133,7 +179,14 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "configure":
         from .profile import configure
 
-        return configure(args.profile, args.public, args.out)
+        return configure(
+            args.profile,
+            args.public,
+            args.out,
+            file_events=args.file_events,
+            cycle_log=args.cycle_log,
+            interval=args.interval,
+        )
     if args.action == "self-test":
         return exercise(args.cycles, args.html)
 

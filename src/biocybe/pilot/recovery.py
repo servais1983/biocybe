@@ -180,20 +180,44 @@ def run(
             "sha256": restored["sha256"],
             "rollback_approval": _save(receipt, item),
         }
-    if action != "rollback":
+    if action not in ("rollback", "audit"):
         raise ValueError("Opération inconnue")
     raw = read_regular(receipt, 65536)
     record = json.loads(raw)
-    if (
-        approval != digest(raw)
-        or record["plan"] != digest(plan_raw)
-        or current != record["after"]
-        or old != clean
-    ):
+    if approval != digest(raw) or record["plan"] != digest(plan_raw):
         raise ValueError("Reçu ou cible différents de la restauration")
     previous = read_regular(backup)
     if digest(previous) != plan["before"]["sha256"]:
         raise ValueError("Copie de retour altérée")
+    if action == "audit":
+        request = directory / "rollback-request.json"
+        reverted = directory / "reverted.json"
+        if os.path.lexists(request) or os.path.lexists(reverted):
+            operation = json.loads(read_regular(request, 65536))
+            if (
+                not isinstance(operation, dict)
+                or set(operation) != {"receipt", "time"}
+                or operation["receipt"] != approval
+                or type(operation["time"]) is not int
+                or not record["time"] <= operation["time"] <= now
+                or json.loads(read_regular(reverted, 65536)) != current
+                or old != previous
+            ):
+                raise ValueError("Retour incomplet ou cible modifiée depuis le retour")
+            state = "reverted"
+        elif current == record["after"] and old == clean:
+            state = "restored"
+        else:
+            raise ValueError("La cible a changé depuis la restauration")
+        return {
+            "ok": True,
+            "state": state,
+            "reference_matches": old == clean,
+            "backup_verified": True,
+            "sha256": current["sha256"],
+        }
+    if current != record["after"] or old != clean:
+        raise ValueError("Reçu ou cible différents de la restauration")
     _save(directory / "rollback-request.json", {"receipt": approval, "time": now})
     result = _replace(target, current, previous)
     _save(directory / "reverted.json", result)

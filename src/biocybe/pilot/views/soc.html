@@ -74,15 +74,21 @@ href="{{url_for('investigations',node=c.node,incident=c.incident,state=data.filt
 <p class="muted">Fenêtre de cinq minutes. La proximité des observations ne prouve pas un lien causal.</p>
 {% for match in d.sequences %}
 <div class="trail"><b>{{match.label}}</b>
+{% if match.basis == 'sensor_links' %}<p class="muted">Le contenu chargé en mémoire et la cause de la modification restent à vérifier.</p>{% endif %}
 {% for s in match.steps %}<div><time>{{stamp(s.occurred_ms/1000)}}</time> · {{metrics[s.context.metric] if s.context.metric else kinds[s.kind]}} <small>· {{s.signal_id}}</small>
 {% if s.incident!=d.incident %}<a href="{{url_for('investigations',node=s.node,incident=s.incident)}}">{{s.incident}} →</a>{% endif %}</div>{% endfor %}
 </div>{% endfor %}
 {% for p in d.peers %}<div class="trail">Même empreinte sur <b>{{p.node}}</b> · <time>{{stamp(p.occurred)}}</time> · {{p.signal_id}}</div>{% endfor %}
 {% if not d.peers and not d.sequences %}<p class="line">Aucun rapprochement parmi les faits reçus.</p>{% endif %}
+{% if d.activity_conflicts %}<p class="warn">Versions contradictoires exclues des rapprochements · {{d.activity_conflicts|join(' · ')}}</p>{% endif %}
+{% if d.activity_ambiguous %}<p class="warn">Attribution ambiguë ou références partielles · {{d.activity_ambiguous}} connexion(s) sans attribution.</p>{% endif %}
+{% if d.activity_incomplete %}<p class="warn">Connexions avec des liens incomplets ou incohérents · {{d.activity_incomplete}}. Vérifier le journal local.</p>{% endif %}
+{% if d.activity_outside_window %}<p class="muted">Liens hors de la fenêtre de cinq minutes · {{d.activity_outside_window}}</p>{% endif %}
 {% if d.truncated %}<p class="warn">Analyse partielle, limite de résultats atteinte.</p>{% endif %}
 {% if d.signals %}<details class="line"><summary>Chronologie des signaux</summary>
 {% for s in d.signals %}<div class="line"><time>{{stamp(s.occurred_ms/1000)}}</time> · {{kinds[s.kind]}} · <small>{{s.signal_id}}</small>
-{% if s.context %}<p>{{metrics[s.context.metric]}} · {{s.context.value}} · médiane {{s.context.median}} · seuil {{s.context.threshold}} · {{s.context.samples}} mesures{% if s.context.joint %} · hausse conjointe{% endif %}</p>{% endif %}
+{% if s.kind == 'behavior_surge' %}<p>{{metrics[s.context.metric]}} · {{s.context.value}} · médiane {{s.context.median}} · seuil {{s.context.threshold}} · {{s.context.samples}} mesures{% if s.context.joint %} · hausse conjointe{% endif %}</p>{% endif %}
+{% if s.context.parent %}<small>Signal associé par le capteur · {{s.context.parent}}</small>{% endif %}
 </div>{% endfor %}</details>{% endif %}
 </section>
 <section><h3>Décisions de l’équipe</h3>

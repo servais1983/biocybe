@@ -4,6 +4,9 @@ Les nanocellules sont facultatives. Le pilote compare des fichiers et des versio
 Python à un profil signé. Une altération peut ouvrir une enquête sans déclencher
 la réponse NK. Le contrôle fonctionne hors ligne avec le profil déjà distribué.
 
+La [recette RC5](RECETTE_RC5.md) explique comment activer le réveil sur
+notification et contrôler la continuité des mesures pendant un essai.
+
 ## Essayer en deux minutes
 
 Utiliser CPython 3.12 dans un environnement virtuel. Pour éviter la compilation,
@@ -14,7 +17,7 @@ résultat des tests et la provenance de l’archive. Extraire les deux paquets
 lancer les commandes suivantes.
 
 ```bash
-python -m pip install ./biocybe-0.3.0rc3-py3-none-any.whl
+python -m pip install ./biocybe-0.3.0rc5-py3-none-any.whl
 python -m pip install --no-index --find-links . biocybe-nanocells
 biocybe nano self-test --cycles 100 --html mon-exercice.html
 ```
@@ -109,6 +112,19 @@ lisible d’un fichier protégé. Le contrôle se limite à 32 processus corresp
 La sonde utilise les droits du compte courant. Les états transitoires entre deux
 cycles peuvent passer inaperçus. Aucune conclusion de chiffrement, d’exécution
 malveillante ou d’exfiltration ne découle de ces seules observations.
+
+Le capteur relit le chemin de l’exécutable et l’heure de création pour le
+même PID avant et après la lecture des connexions TCP. Si l’identité change
+ou devient inaccessible, il écarte l’échantillon et compte une erreur.
+Si seule la lecture des connexions est refusée, le constat sur le processus
+reste disponible. La précision de l’heure de création dépend du système.
+
+Pendant les cycles successifs, le service conserve les identifiants des
+observations encore actives. Une nouvelle empreinte ou une nouvelle instance
+de processus reçoit de nouvelles références. Une interruption de collecte
+ou un redémarrage peut aussi renouveler les identifiants. Le journal local
+contient le PID et l’heure de création. Le [relais SOC](SOC.md) transmet
+uniquement les références avec `--link-activity`, en plus du contexte minimisé.
 
 ### Avis PyPI
 

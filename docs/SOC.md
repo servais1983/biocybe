@@ -1,4 +1,4 @@
-# Enquêtes SOC et collecte redondante · 0.3.0rc3
+# Enquêtes SOC et collecte redondante · 0.3.0rc5
 
 Le poste peut envoyer les mêmes transitions à deux serveurs HTTPS. Chacun a
 sa propre base et son propre jeton par poste. Le principal enregistre les
@@ -122,7 +122,7 @@ sont libres et répliquées en clair dans les bases. Éviter les secrets et
 les données personnelles. Définir les droits d’accès et la durée de
 conservation des bases, sauvegardes et files.
 
-- Une première règle cherche une modification d’intégrité, un processus puis une connexion dans le même incident en cinq minutes.
+- Une première règle cherche une modification d’intégrité, un processus puis une connexion dans le même incident en cinq minutes. Avec `--context` seul, un rapprochement temporel unique reste une piste. En présence de plusieurs combinaisons possibles, la console signale l’ambiguïté et ne choisit aucun triplet pour cette connexion.
 - Une seconde rapproche deux indicateurs distincts en hausse sur un poste en cinq minutes, même dans deux incidents.
 - L’option `--link-files` et la même clé `BIOCYBE_CORRELATION_KEY` sur les postes du parc permettent de comparer des jetons HMAC. Utiliser une clé distincte par parc, d’au moins 32 caractères. Les rapprochements exigent deux observations espacées d’au plus cinq minutes et datant de moins de 24 heures.
 
@@ -138,6 +138,50 @@ de l’écart entre leur médiane et leur seuil habituel pendant trois mesures
 consécutives. L’apprentissage est suspendu dès le premier dépassement
 conjoint. Ce mode est désactivé par défaut et ne déclenche aucune action
 de confinement.
+
+### Relier une connexion à une instance de processus
+
+Mettre à jour les deux collecteurs avant les relais. Les collecteurs 0.3.0rc3
+refusent les nouveaux champs. Dans la commande `fleet mirror` ci-dessus ou
+dans `fleet relay`, remplacer `--context` par `--link-activity`. Cette option
+inclut le contexte Nano et les références entre signaux du même incident.
+Elle est indépendante du rapprochement interpostes `--link-files`. Les lots
+déjà en attente conservent leur format. Aucune migration SQLite n’est requise.
+
+Exemple d’enquête avec deux programmes modifiés dans le même dossier.
+Le premier processus se connecte après l’observation du second. Le capteur
+référence l’observation du premier processus, qui référence à son tour le
+fichier correspondant. La console suit ces deux références, même si les
+faits arrivent dans le désordre. Le PID, l’heure de création du processus
+et le chemin restent sur le poste.
+
+Dans les résultats de `fleet watch`, lire le champ `basis` de la règle
+`path_activity`.
+
+| Valeur | Interprétation |
+|---|---|
+| `sensor_links` | Le capteur a observé le même chemin et la même instance de processus pour la connexion. Vérifier séparément le contenu chargé et la légitimité de l’activité. |
+| `time_only` | Les dates rendent une succession plausible. Vérifier les identités dans le journal local. |
+
+Une référence manquante, inversée, contradictoire ou hors délai ne permet
+aucune attribution par proximité. Examiner `activity_incomplete`,
+`activity_conflicts`, `activity_outside_window` et `activity_ambiguous`.
+Un rejeu identique est sans effet. Un conflit sur un signal d’activité
+reste visible même après un autre envoi. La console présente jusqu’à 20
+chaînes explicites parmi les 256 signaux les plus récents de l’incident.
+
+Le dossier local `dfir case` reprend dans `activity.chains` les identifiants
+des trois observations et les présente dans le rapport HTML. Il utilise
+le journal local disponible, même sans relais. Vérifier les lacunes du
+journal et l’indicateur de troncature avant de conclure. Un capteur compromis
+peut fournir des observations fausses. La signature protège les pièces
+depuis l’export.
+
+Le test `python -m pytest -q tests/test_nano_activity.py` inclut 108 cas
+synthétiques. Il combine les six ordres de modification de trois fichiers,
+les six ordres d’observation de trois processus puis trois propriétaires
+possibles de la connexion. Il mesure l’attribution des signaux fournis.
+Il ne mesure ni la détection des attaques ni la couverture de collecte.
 
 ## Travailler sur une enquête
 

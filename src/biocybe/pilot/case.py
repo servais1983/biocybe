@@ -9,6 +9,7 @@ from typing import Any
 
 from .. import __version__
 from ..nanocells.profile import read_regular
+from . import graph
 from .correlation import correlate
 from .dfir import Journal, html_report, utc
 from .fleet import Fleet, valid_node
@@ -51,16 +52,17 @@ def build(
     node: str | None = None,
     fleet_db: Path | None = None,
     tenant: str | None = None,
+    events: Path | None = None,
+    exercise: bool = False,
 ) -> dict[str, Any]:
     if (node is None) != (fleet_db is None) or (tenant is not None and fleet_db is None):
         raise ValueError("Indiquer ensemble le poste et le registre du parc")
     directory = directory.absolute()
     data = Journal(journal)
-    report = data.timeline(incident)
-    report["related"] = data.related(incident)
+    report = data.reconstruct(incident, events)
     if node is not None and fleet_db is not None:
         report["fleet"] = _links(report, node, fleet_db, tenant)
-    gaps = bool(report["invalid_lines"] or report["conflicts"] or report["missing_signals"])
+    gaps = report["graph"]["summary"]["has_gaps"]
     report["review"] = {
         "gaps_detected": gaps,
         "start": report["events"][0]["utc"],
@@ -70,7 +72,7 @@ def build(
     }
     directory.mkdir(mode=0o700, exist_ok=False)
     save_new(directory / "timeline.json", encode(report))
-    html_report(report, directory / "report.html")
+    html_report(report, directory / "report.html", exercise=exercise)
     body = {
         "incident": incident,
         "tenant": tenant,
@@ -80,11 +82,15 @@ def build(
         "gaps_detected": gaps,
         "files": _hashes(directory),
     }
+    if events is not None:
+        body["events_sha256"] = report["graph"]["input"]["sha256"]
     save_new(directory / "manifest.json", encode(signed(private, PURPOSE, body)))
     return body
 
 
-def verify(directory: Path, public: Path, journal: Path | None = None) -> dict[str, Any]:
+def verify(
+    directory: Path, public: Path, journal: Path | None = None, *, events: Path | None = None
+) -> dict[str, Any]:
     directory = directory.absolute()
     envelope = json.loads(read_regular(directory / "manifest.json", 65536))
     body = checked(public.read_text(encoding="ascii").strip(), PURPOSE, envelope)
@@ -94,4 +100,13 @@ def verify(directory: Path, public: Path, journal: Path | None = None) -> dict[s
         raise ValueError("Contenu du dossier modifié")
     if journal is not None and Journal(journal).sha256 != body["journal_sha256"]:
         raise ValueError("Le journal diffère de l'instantané signé")
-    return {**body, "ok": True, "journal_checked": journal is not None}
+    if events is not None and digest(read_regular(events.absolute(), graph.MAX_BYTES)) != body.get(
+        "events_sha256"
+    ):
+        raise ValueError("Export système différent du dossier signé")
+    return {
+        **body,
+        "ok": True,
+        "journal_checked": journal is not None,
+        "events_checked": events is not None,
+    }

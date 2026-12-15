@@ -156,6 +156,10 @@ class DaemonMetricsServer:
                             "last_scan",
                             "behavior_samples",
                             "behavior_active",
+                            "events_requested",
+                            "events_active",
+                            "event_scans",
+                            "trace_errors",
                         ):
                             gauge = GaugeMetricFamily(
                                 f"biocybe_nano_{key}", f"Nanocellules · {key}"

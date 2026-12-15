@@ -350,7 +350,8 @@ def _https(site, cert, key, mode):
 
 
 @pytest.mark.integration
-def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("linked", [False, True])
+def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys, linked):
     pytest.importorskip("flask")
     primary = _site(tmp_path / "main", monkeypatch)
     standby = _site(tmp_path / "other", monkeypatch, True)
@@ -362,7 +363,18 @@ def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("BIOCYBE_REPLICA_TOKEN", os.environ["BACK_SYNC"])
     cert, key = localhost_tls(tmp_path)
     journal = tmp_path / "journal"
-    journal.write_bytes(_journal())
+    record = json.loads(_journal())
+    if linked:
+        for i, (signal, cell) in enumerate(
+            zip(record["incident"]["signals"], ("integrity", "sentinel", "network"), strict=True)
+        ):
+            signal["signal_id"] = f"{i:012x}"
+            signal["source"] = "nano." + cell
+            if i:
+                signal["details"]["parent_signal_id"] = f"{i - 1:012x}"
+            else:
+                signal["details"]["state"] = "modified"
+    journal.write_bytes(trust.encode(record) + b"\n")
     heartbeat = tmp_path / "beat"
     heartbeat.touch()
     root = tmp_path / "queues"
@@ -396,7 +408,7 @@ def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys):
             str(journal),
             "--heartbeat",
             str(heartbeat),
-            "--context",
+            "--link-activity" if linked else "--context",
         ]
         watch = ["watch", *common, "--node", "pc01", "--incident", "INC-1"]
         sync = [
@@ -425,11 +437,14 @@ def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys):
         detail = cli(watch)
         assert detail["active"] == "secondary"
         assert detail["result"]["detail"]["sequences"][0]["rule"] == "path_activity"
+        basis = "sensor_links" if linked else "time_only"
+        assert detail["result"]["detail"]["sequences"][0]["basis"] == basis
         assert "/private" not in str(detail)
         a.clear()
         recovered = cli(mirror)
         assert recovered["active"] == "primary" and recovered["primary"]["acknowledged"] == 2
         assert recovered["primary"]["inserted"] == 1
+        assert cli(watch)["result"]["detail"]["sequences"][0]["basis"] == basis
         assert len(db.events()) == len(other.events()) == 2
         soc.review(db, "alice", "analyst", TAKE)
         for i in range(1, 34):

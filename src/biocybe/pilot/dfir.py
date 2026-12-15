@@ -10,6 +10,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
+from . import activity, graph
 from .trust import digest, encode, save_new
 
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,95}")
@@ -108,6 +109,7 @@ class Journal:
                     ):
                         raise ValueError("Compteur invalide")
                     entry = {
+                        "host": inc.get("host"),
                         "line": number,
                         "sha256": digest(raw),
                         "utc": utc(record["ts"]),
@@ -153,6 +155,7 @@ class Journal:
         if key not in self.rows or offset < 0 or (limit is not None and not 1 <= limit <= 100):
             raise ValueError("Incident ou page introuvable")
         events = []
+        facts = []
         seen: dict[str, str] = {}
         conflicts: set[str] = set()
         invalid: set[int] = set(self.invalid)
@@ -195,11 +198,23 @@ class Journal:
                         }
                     )
                     seen[sid] = fingerprint
+                    if ctx := activity.project(signal):
+                        facts.append(
+                            {
+                                "signal_id": sid,
+                                "kind": signal["kind"],
+                                "occurred_ms": int(signal["timestamp"] * 1000),
+                                "context": ctx,
+                            }
+                        )
                 except (KeyError, TypeError, ValueError, RecursionError):
                     invalid.add(row["line"])
         events.sort(key=lambda e: (e["utc"], e["line"], e["type"]))
+        # L'analyse porte sur l'incident entier, indépendamment de la page demandée.
+        facts.sort(key=lambda s: (s["occurred_ms"], s["signal_id"]))
         return {
             "incident": key,
+            "activity": activity.resolve([f for f in facts if f["signal_id"] not in conflicts]),
             "journal_sha256": self.sha256,
             "signals": len(seen),
             "missing_signals": max(0, expected - len(seen)),
@@ -210,6 +225,12 @@ class Journal:
             "offset": offset,
             "events": events[offset : None if limit is None else offset + limit],
         }
+
+    def reconstruct(self, key: str, events: Path | None = None) -> dict[str, Any]:
+        report = self.timeline(key)
+        report["related"] = self.related(key)
+        report["graph"] = graph.build(report, self.rows[key], events)
+        return report
 
 
 def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -> None:
@@ -258,6 +279,23 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
                 summary += f"<p><b>{escape(label)} · {match['hosts']} postes</b></p>"
                 for ev in match["evidence"]:
                     summary += f"<small>{utc(ev['time'])} · {escape(ev['node'])} · {escape(ev['reference'])}</small>"
+    if links_nano := report.get("activity"):
+        if links_nano["chains"] or links_nano["incomplete"] or links_nano["outside_window"]:
+            summary += f"<h2>Liens observés par Nano</h2><p>{activity.CAUTION}</p>"
+            for file_id, proc_id, net_id in links_nano["chains"]:
+                summary += (
+                    f"<p>Fichier <code>{escape(file_id)}</code> → "
+                    f"processus <code>{escape(proc_id)}</code> → "
+                    f"connexion <code>{escape(net_id)}</code></p>"
+                )
+            summary += (
+                f"<small>Liens incomplets ou incohérents · {int(links_nano['incomplete'])}"
+                f" · Hors des cinq minutes · {int(links_nano['outside_window'])}</small>"
+            )
+            if links_nano["truncated"]:
+                summary += f"<p>Affichage limité aux {activity.LIMIT} derniers rapprochements.</p>"
+    if "graph" in report:
+        summary += graph.render(report["graph"])
     lines = [
         f"""<!doctype html><html lang="fr"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -269,6 +307,14 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
     th{{background:#163649;color:white;overflow-wrap:normal}}summary{{cursor:pointer;color:#04665f}}tr:nth-child(even){{background:#edf6f6}}
     small{{display:block;margin-top:4px;color:#425b72}}details{{max-width:19em}}code,time{{font:14px monospace}}
     time,summary{{white-space:nowrap}}td:nth-child(3){{min-width:9em}}details code{{display:block;max-width:23ch;margin-top:6px}}
+    .tree{{background:#f4f8fa;border-radius:12px;padding:1em;margin:1.2em 0;overflow:auto;max-height:46em}}
+    .tree ul{{list-style:none;border-left:2px solid #82b4b1;padding-left:1.25em;margin:.4em 0 1em .85em}}
+    .tree li{{margin:.55em 0;position:relative}}.tree li::before{{content:"";position:absolute;top:.65em;left:-1.25em;width:1em;border-top:2px solid #82b4b1}}
+    .tree .obs{{background:white;border:1px solid #cde0e3;padding:.6em 1em;border-radius:8px;max-width:30em;font-weight:600;min-width:14em}}
+    .tree .obs:target{{outline:3px solid #138976}}.tree small{{font-weight:400}}
+    .tree span{{font-size:.85em;color:#04665f;display:block;margin-bottom:.3em}}
+    .tree .hypothesis{{color:#8e4403;font-weight:bold}}.relations{{max-width:100%;margin-bottom:2em}}
+    @media print{{.tree{{max-height:none;overflow:visible}}.tree .obs{{break-inside:avoid}}}}
     @media(max-width:960px){{table,tbody,tr,td{{display:block}}thead{{display:none}}tr{{padding:14px;border:1px solid #acbdbf}}td{{padding:4px;border:0}}
       td:nth-child(4)::before{{content:"ATT&CK  ";color:#425b72;font-size:14px}}details code{{max-width:100%}}}}
     </style><header>BioCybe / {heading}</header><h1>{title}</h1>

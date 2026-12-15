@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -16,7 +17,9 @@ from ..inflammation import DangerSignal, InflammationEngine, dir_entity, file_en
 from ..memory import ImmuneMemory
 from ..regeneration import SelfHealer
 from . import behavior
+from .cycles import CycleLog
 from .measurement import Meter
+from .notifications import Changes
 from .profile import load, read_regular
 
 logger = logging.getLogger("biocybe.nanocells")
@@ -58,15 +61,24 @@ def _processes() -> list[tuple[int, str]]:
     return result
 
 
-def _connections(pid: int, expected_path: str) -> list[str]:
+def _process_sample(pid: int, expected_path: str) -> tuple[float, list[str] | None] | None:
+    """Relire l'identité autour de la collecte, sans réutiliser le cache de process_iter."""
     proc = psutil.Process(pid)
-    if os.path.normcase(proc.exe()) != expected_path:
-        return []
+    started = proc.create_time()
+    if not math.isfinite(started) or started <= 0 or os.path.normcase(proc.exe()) != expected_path:
+        return None
     query = getattr(proc, "net_connections", None) or proc.connections
-    peers = [
-        c.raddr.ip for c in query(kind="tcp") if c.status == psutil.CONN_ESTABLISHED and c.raddr
-    ]
-    return peers if proc.is_running() else []
+    try:
+        peers = [
+            c.raddr.ip for c in query(kind="tcp") if c.status == psutil.CONN_ESTABLISHED and c.raddr
+        ]
+    except (OSError, psutil.AccessDenied):
+        # Conserver le constat sur le processus même si les sockets sont inaccessibles.
+        peers = None
+    after = psutil.Process(pid)
+    if after.create_time() != started or os.path.normcase(after.exe()) != expected_path:
+        return None
+    return started, peers
 
 
 def _inventory() -> list[tuple[str, str]]:
@@ -97,22 +109,62 @@ class NanoService:
         if db is not None and (not isinstance(db, str) or not db.strip()):
             raise ValueError("Chemin de mesure du pilote invalide")
         self.meter = Meter(Path(db)) if db else None
+        self.file_events = config.get("file_events", False)
+        if type(self.file_events) is not bool or (self.file_events and not self.profile["files"]):
+            raise ValueError("file_events requiert un booléen et des fichiers à surveiller")
+        self._profile_sha = config["sha256"]
+        self._trace_path = config.get("cycle_log")
+        if self._trace_path is not None and (
+            not isinstance(self._trace_path, str) or not self._trace_path.strip()
+        ):
+            raise ValueError("Chemin de trace de recette invalide")
+        self._trace: CycleLog | None = None
+        self._wake = threading.Event()
+        self._watch: Changes | None = None
         self.rust = native()
         self.engine = engine
         self.memory = memory
         self.healer = healer
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="biocybe.nano", daemon=True)
-        self._prior: set[tuple[str, str, str, bool]] = set()
+        self._prior: dict[tuple[str, str, str, bool], str] = {}
         self._next_inventory = 0.0
         self._exposures: list[DangerSignal] = []
-        self._stats = dict(scans=0, emitted=0, active=0, errors=0, limited=0, last_scan=0)
+        self._stats = dict(
+            scans=0,
+            emitted=0,
+            active=0,
+            errors=0,
+            limited=0,
+            last_scan=0,
+            events_requested=int(self.file_events),
+            events_active=0,
+            event_scans=0,
+            trace_errors=0,
+        )
 
     def start(self) -> None:
-        self._thread.start()
+        if self._thread.ident is not None:
+            raise RuntimeError("Service déjà démarré")
+        if self._trace_path:
+            try:
+                self._trace = CycleLog(
+                    Path(self._trace_path), self.engine.host, self._profile_sha, self.file_events
+                )
+            except (OSError, ValueError):
+                self._stats["trace_errors"] += 1
+                self._stats["errors"] += 1
+                logger.error("Trace non créée. Choisir un chemin neuf pour une nouvelle recette.")
+        try:
+            self._thread.start()
+        except BaseException:
+            if self._trace:
+                self._trace.close()
+            raise
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         self._thread.join(timeout=5)
         if self._thread.is_alive():
             logger.warning("Arrêt différé de la collecte Nano")
@@ -124,14 +176,78 @@ class NanoService:
             stats["behavior_active"] = len(self.behavior.active)
         return stats
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _stop_watch(self) -> None:
+        watch, self._watch = self._watch, None
+        self._stats["events_active"] = 0
+        if watch:
             try:
-                self.poll()
+                watch.stop()
+            except Exception:
+                self._stats["errors"] += 1
+                logger.exception("Arrêt incomplet des notifications Nano")
+
+    def _loop(self) -> None:
+        try:
+            if self.file_events:
+                try:
+                    self._watch = Changes(
+                        [item["path"] for item in self.profile["files"]], self._wake
+                    )
+                    self._watch.start()
+                    self._stats["events_active"] = 1
+                except Exception:
+                    self._stats["errors"] += 1
+                    self._stop_watch()
+                    logger.exception(
+                        "Notifications Nano indisponibles, collecte périodique maintenue"
+                    )
+            self._collect()
+        finally:
+            self._stop_watch()
+            if self._trace:
+                self._trace.close()
+
+    def _collect(self) -> None:
+        while not self._stop.is_set():
+            cycle_start = time.monotonic()
+            self._wake.clear()
+            before = (self._stats["errors"], self._stats["limited"])
+            emitted = []
+            try:
+                emitted = self.poll()
             except Exception:
                 self._stats["errors"] += 1
                 logger.exception("Échec du cycle des nanocellules")
-            self._stop.wait(self.interval)
+            if self._watch:
+                try:
+                    active = self._watch.healthy()
+                except Exception:
+                    active = False
+                if not active:
+                    self._stats["errors"] += 1
+                    self._stop_watch()
+                    logger.warning("Notifications interrompues, collecte périodique maintenue")
+            if self._trace:
+                healthy = before == (self._stats["errors"], self._stats["limited"]) and (
+                    not self.file_events or self._watch is not None
+                )
+                try:
+                    self._trace.record(emitted, healthy)
+                except (OSError, ValueError):
+                    self._stats["trace_errors"] += 1
+                    self._stats["errors"] += 1
+                    logger.exception("Trace interrompue, collecte maintenue")
+                    try:
+                        self._trace.close()
+                    except OSError:
+                        logger.warning("Échec de fermeture de la trace")
+                    self._trace = None
+            if self._stop.is_set():
+                break
+            if self._wake.wait(self.interval) and not self._stop.is_set():
+                # Un seul producteur et au plus dix réveils par seconde, même en rafale.
+                if not self._stop.wait(max(0.01, cycle_start + 0.1 - time.monotonic())):
+                    self._stats["event_scans"] += 1
 
     def _files(self) -> tuple[list[DangerSignal], set[str]]:
         findings = []
@@ -218,6 +334,14 @@ class NanoService:
         matches = self.rust.sentinel(paths, _processes())
         self._stats["limited"] += max(0, len(matches) - 32)
         for pid, path in matches[:32]:
+            try:
+                sample = _process_sample(pid, path)
+            except (OSError, psutil.Error):
+                sample = None
+            if sample is None:
+                self._stats["errors"] += 1
+                continue
+            started, peers = sample
             entities = (file_entity(path),)
             findings.append(
                 _signal(
@@ -227,13 +351,13 @@ class NanoService:
                     entities,
                     "Exécutable en cours au chemin modifié",
                     pid=pid,
+                    process_created_at=started,
                 )
             )
-            try:
-                count = self.rust.network(_connections(pid, path))
-            except (OSError, psutil.Error):
+            if peers is None:
                 self._stats["errors"] += 1
                 continue
+            count = self.rust.network(peers)
             if count:
                 findings.append(
                     _signal(
@@ -243,6 +367,7 @@ class NanoService:
                         entities,
                         "Connexion TCP établie hors boucle locale au chemin modifié",
                         pid=pid,
+                        process_created_at=started,
                         connections=count,
                     )
                 )
@@ -303,23 +428,39 @@ class NanoService:
                 self._stats["errors"] += 1
                 logger.exception("Profil comportemental indisponible")
         emitted = []
-        seen = set()
+        seen: dict[tuple[str, str, str, bool], str] = {}
+        files: dict[str, str] = {}
+        instances: dict[tuple[str, int, float], str] = {}
         for sig in findings:
             # Un fichier peut changer plusieurs fois sans revenir à sa référence.
             # Une confirmation locale arrivée depuis le dernier cycle compte aussi.
             self._recall(sig)
+            entity = sig.entities[0]
+            details = sig.details
+            identity = details.get("observed_sha256") or str(details.get("state", ""))
+            # Les sondes produisent le fichier, puis chaque processus et ses sockets.
+            # Une nouvelle version du fichier ou un PID recyclé ouvre une autre chaîne.
+            if sig.kind in ("process_path_drift", "drift_connection"):
+                instance = (entity, details["pid"], details["process_created_at"])
+                parent = files[entity] if sig.kind == "process_path_drift" else instances[instance]
+                details["parent_signal_id"] = parent
+                identity = f"{parent}:{instance[1]}:{instance[2]}"
             key = (
                 sig.kind,
-                sig.entities[0],
-                sig.details.get("observed_sha256")
-                or str(sig.details.get("state", sig.details.get("pid", ""))),
-                sig.details.get("memory") == "confirmed_malicious",
+                entity,
+                identity,
+                details.get("memory") == "confirmed_malicious",
             )
-            if key not in self._prior and key not in seen:
+            previous = seen.get(key) or self._prior.get(key)
+            if previous is None:
                 self._recovery(sig)
                 self.engine.ingest(sig)
                 emitted.append(sig)
-            seen.add(key)
+            seen[key] = previous or sig.signal_id
+            if sig.kind == "integrity_change":
+                files[entity] = seen[key]
+            elif sig.kind == "process_path_drift":
+                instances[instance] = seen[key]
         self._prior = seen
         # La décroissance seule ne signifie pas que le fichier est revenu à
         # sa référence. Le maintien expire si le collecteur cesse de répondre.

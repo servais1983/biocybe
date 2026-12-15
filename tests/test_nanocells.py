@@ -196,9 +196,9 @@ def test_selective_process_and_network_context(prepared, monkeypatch):
     path = os.path.normcase(str(target))
     unrelated = os.path.normcase(str(decoy))
     processes = Mock(return_value=[(34, path), (35, unrelated)])
-    connections = Mock(return_value=["::1", "192.0.2.1"])
+    connections = Mock(return_value=(123.0, ["::1", "192.0.2.1"]))
     monkeypatch.setattr(service, "_processes", processes)
-    monkeypatch.setattr(service, "_connections", connections)
+    monkeypatch.setattr(service, "_process_sample", connections)
     engine = InflammationEngine()
     monitor = service.NanoService(config, engine)
     assert monitor.poll() == []
@@ -211,13 +211,74 @@ def test_selective_process_and_network_context(prepared, monkeypatch):
         "drift_connection",
     ]
     connections.assert_called_once_with(34, path)
-    assert signals[-1].details == {"pid": 34, "connections": 1}
+    assert signals[1].details["parent_signal_id"] == signals[0].signal_id
+    assert signals[-1].details == {
+        "pid": 34,
+        "connections": 1,
+        "process_created_at": 123.0,
+        "parent_signal_id": signals[1].signal_id,
+    }
     incident = engine.open_incidents()[0]
     assert incident.observe_only and incident.pids == []
     assert "192.0.2.1" not in json.dumps(incident.to_dict())
     assert monitor.poll() == []
-    connections.side_effect = PermissionError()
+    connections.return_value = (123.0, None)
     assert monitor.poll() == [] and monitor.snapshot()["errors"] == 1
+
+
+def test_process_sample_checks_instance_and_path_on_both_sides(monkeypatch):
+    path = os.path.normcase(os.path.abspath("example"))
+    proc = Mock()
+    proc.create_time.return_value = 120.0
+    proc.exe.return_value = path
+    proc.net_connections.return_value = []
+    after = Mock()
+    after.create_time.return_value = 121.0
+    after.exe.return_value = path
+    monkeypatch.setattr(service.psutil, "Process", Mock(side_effect=[proc, after] * 4))
+    assert service._process_sample(34, path) is None
+    after.create_time.return_value = 120.0
+    after.exe.return_value = path + ".new"
+    assert service._process_sample(34, path) is None
+    after.exe.return_value = path
+    assert service._process_sample(34, path) == (120.0, [])
+    proc.net_connections.side_effect = service.psutil.AccessDenied(34)
+    assert service._process_sample(34, path) == (120.0, None)
+
+
+def test_delayed_connection_pid_reuse_and_new_content(prepared, monkeypatch):
+    pytest.importorskip("biocybe_nanocells")
+    config, target, _ = prepared
+    path = os.path.normcase(str(target))
+    monkeypatch.setattr(service, "_processes", lambda: [(34, path), (35, path)])
+    samples = {34: (120.0, []), 35: (111.0, [])}
+    monkeypatch.setattr(service, "_process_sample", lambda pid, path: samples[pid])
+    journal = target.parent / "evidence.jsonl"
+    engine = InflammationEngine(InflammationConfig(focus_seconds=60), store=IncidentStore(journal))
+    monitor = service.NanoService(config, engine)
+    target.write_bytes(b"change")
+    file, first, second = monitor.poll()
+    samples[34] = (120.0, ["192.0.2.1"])
+    (net,) = monitor.poll()
+    assert net.details["parent_signal_id"] == first.signal_id != second.signal_id
+    assert not monitor.poll()
+    samples[34] = (121.0, ["192.0.2.1"])
+    new, net = monitor.poll()
+    assert net.details["parent_signal_id"] == new.signal_id != first.signal_id
+    assert new.details["parent_signal_id"] == file.signal_id
+    target.write_bytes(b"second change")
+    changed, proc, net, other = monitor.poll()
+    assert (
+        proc.details["parent_signal_id"] == other.details["parent_signal_id"] == changed.signal_id
+    )
+    assert net.details["parent_signal_id"] == proc.signal_id != new.signal_id
+    assert not monitor.poll()
+    (incident,) = engine.open_incidents()
+    assert incident.observe_only
+    report = dfir.Journal(journal).timeline(incident.incident_id)
+    assert len(report["activity"]["chains"]) == 3
+    assert [changed.signal_id, proc.signal_id, net.signal_id] in report["activity"]["chains"]
+    assert all(value not in str(report) for value in (path, "192.0.2.1", "process_created_at"))
 
 
 def test_signed_inventory_exact_versions_and_cache(tmp_path, monkeypatch):

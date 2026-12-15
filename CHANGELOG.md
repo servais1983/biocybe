@@ -5,6 +5,22 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Pilote 0.3.0rc5
+
+- Réveil facultatif sur notification de fichier et maintien du contrôle périodique. Les compteurs de supervision distinguent un abonnement demandé et un abonnement actif.
+- [Comparaison locale](docs/RECETTE_RC5.md) entre deux capteurs lisant les mêmes témoins, avec vérification du fichier, de son empreinte et de la fenêtre.
+- Trace de cycles facultative pour écarter les périodes sans visibilité suffisante des scores. Sans trace, la couverture reste non vérifiée.
+
+### Pilote 0.3.0rc4
+
+- [Exercice DFIR et recette](docs/RECETTE_RC4.md) avec graphe des processus, imports JSONL Sysmon et ECS Linux, vérification des deux sources et rapport signé.
+- Évaluation sur des fenêtres indépendantes, contrôle de fraîcheur des mesures Nano et contrôle du reçu après restauration ou retour arrière.
+- Modèles statistiques signés entre pairs, agrégation par médianes et comparaison locale sans modification des seuils.
+
+- Vérification de l’instance de processus autour de la lecture des connexions TCP.
+- Liens fichier, processus et connexion dans le dossier DFIR et dans la console avec `--link-activity` sur les relais. Mettre à jour les collecteurs en premier.
+- Signalement des rapprochements ambigus, incomplets ou contradictoires. Les anciennes chronologies restent lisibles.
+
 ### Pilote 0.3.0rc3
 
 - [Enquêtes SOC](docs/SOC.md) avec comptes nominatifs, attribution, notes, clôture et réouverture.
