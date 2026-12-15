@@ -53,9 +53,23 @@ def resolve(facts: list[dict]) -> dict[str, Any]:
     """Rattacher les références dans les deux sens d'arrivée, jamais au plus proche voisin."""
     index = {f["signal_id"]: f for f in facts}
     chains: list[list[str]] = []
+    pairs: list[list[str]] = []
+    pairs_truncated = False
     truncated = False
     incomplete = outside = 0
     for end in reversed(facts):
+        if end["kind"] == PROCESS and end["context"].get("parent"):
+            file = index.get(end["context"]["parent"])
+            if (
+                file
+                and file["kind"] == FILE
+                and file["context"].get("modified") is True
+                and 0 <= end["occurred_ms"] - file["occurred_ms"] <= WINDOW * 1000
+            ):
+                if len(pairs) < LIMIT:
+                    pairs.append([file["signal_id"], end["signal_id"]])
+                else:
+                    pairs_truncated = True
         if end["kind"] != CONNECTION or not end["context"]:
             continue
         proc = index.get(end["context"].get("parent"))
@@ -77,6 +91,8 @@ def resolve(facts: list[dict]) -> dict[str, Any]:
             chains.append([start["signal_id"], proc["signal_id"], end["signal_id"]])
     return {
         "chains": chains,
+        "processes": pairs,
+        "processes_truncated": pairs_truncated,
         "truncated": truncated,
         "incomplete": incomplete,
         "outside_window": outside,

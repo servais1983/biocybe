@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 from statistics import median
@@ -122,6 +123,13 @@ class Behavior:
                 db.execute(
                     "DELETE FROM behavior_v1 WHERE seq <= (SELECT max(seq) FROM behavior_v1) - ?",
                     (CAPACITY,),
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS behavior_update(scope TEXT PRIMARY KEY, at INTEGER NOT NULL)"
+                )
+                db.execute(
+                    "INSERT OR REPLACE INTO behavior_update VALUES(?,?)",
+                    (self.scope, int(time.time())),
                 )
                 self.samples = min(self.samples + 1, CAPACITY)
             self.active = active

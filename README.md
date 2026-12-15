@@ -3,16 +3,35 @@
 
 # BioCybe
 
-Systeme de cyberdefense open-source bio-inspire, modulaire et explicable.
+BioCybe est un projet de défense open source inspiré du système immunitaire.
+Ses capteurs relient les changements de fichiers aux processus et connexions
+observés. Les analystes peuvent vérifier ces liens, signer un dossier DFIR
+et contrôler la restauration d’un fichier depuis une copie approuvée.
 
-BioCybe s'inspire du systeme immunitaire pour fournir une defense en
-profondeur : detecter, apprendre, neutraliser et **regenerer** apres une
-attaque. Concu comme une alternative transparente et auditable aux EDR
-commerciaux fermes, pour les SOC d'entreprise, MSSP et equipes securite.
-
-Version 0.3.0rc3 · Licence MIT · Python 3.10 a 3.13 · Linux / Windows / macOS
+Version 0.3.0rc4 · Licence MIT · Python 3.10 à 3.13 · Linux / Windows / macOS
 
 ---
+
+## Essayer la version candidate
+
+Dans un environnement virtuel Python, exécuter depuis la racine du dépôt
+
+```bash
+python -m pip install -e ".[pilot]"
+biocybe --version
+biocybe dfir demo --out exercice
+biocybe dfir verify exercice/case --public exercice/public.hex --journal exercice/journal.jsonl --events exercice/events.jsonl
+```
+
+Ouvrir **`exercice/case/report.html`**. Deux processus partagent un même
+chemin. Le graphe permet de retrouver celui qui possède la connexion.
+Les données sont fictives. L’exercice ne requiert ni droits administrateur
+ni extension native.
+
+Le [guide de recette 0.3.0rc4](docs/RECETTE_RC4.md) couvre les sources
+Sysmon et ECS Linux, l’évaluation indépendante, le contrôle des capteurs,
+les profils statistiques signés et la vérification des restaurations.
+Pour l’essai sur site, conserver les protections en place.
 
 ## Pilote 0.3 · Enquêtes et collecte sur deux serveurs
 

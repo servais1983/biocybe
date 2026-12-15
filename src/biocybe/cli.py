@@ -24,7 +24,7 @@ from typing import Any
 
 import yaml
 
-from . import lymphocytes_b, macrophages
+from . import __version__, lymphocytes_b, macrophages
 from .biocybe_core import BioCybeCore
 from .biocybe_core.core import _default_log_handlers
 
@@ -3003,6 +3003,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("BIOCYBE_CONFIG", DEFAULT_CONFIG_PATH),
         help="Chemin vers le fichier de configuration (ou env BIOCYBE_CONFIG)",
     )
+    parser.add_argument("--version", action="version", version=f"BioCybe {__version__}")
     parser.add_argument("--debug", action="store_true", help="Active le mode debug")
     # Flags du daemon par défaut (utilisables sans sous-commande).
     # Noms distincts des flags `scan` pour éviter les ambiguïtés argparse.

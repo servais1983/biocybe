@@ -10,7 +10,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from . import activity
+from . import activity, graph
 from .trust import digest, encode, save_new
 
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,95}")
@@ -109,6 +109,7 @@ class Journal:
                     ):
                         raise ValueError("Compteur invalide")
                     entry = {
+                        "host": inc.get("host"),
                         "line": number,
                         "sha256": digest(raw),
                         "utc": utc(record["ts"]),
@@ -225,6 +226,12 @@ class Journal:
             "events": events[offset : None if limit is None else offset + limit],
         }
 
+    def reconstruct(self, key: str, events: Path | None = None) -> dict[str, Any]:
+        report = self.timeline(key)
+        report["related"] = self.related(key)
+        report["graph"] = graph.build(report, self.rows[key], events)
+        return report
+
 
 def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -> None:
     title = escape(report["incident"])
@@ -287,6 +294,8 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
             )
             if links_nano["truncated"]:
                 summary += f"<p>Affichage limité aux {activity.LIMIT} derniers rapprochements.</p>"
+    if "graph" in report:
+        summary += graph.render(report["graph"])
     lines = [
         f"""<!doctype html><html lang="fr"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -298,6 +307,14 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
     th{{background:#163649;color:white;overflow-wrap:normal}}summary{{cursor:pointer;color:#04665f}}tr:nth-child(even){{background:#edf6f6}}
     small{{display:block;margin-top:4px;color:#425b72}}details{{max-width:19em}}code,time{{font:14px monospace}}
     time,summary{{white-space:nowrap}}td:nth-child(3){{min-width:9em}}details code{{display:block;max-width:23ch;margin-top:6px}}
+    .tree{{background:#f4f8fa;border-radius:12px;padding:1em;margin:1.2em 0;overflow:auto;max-height:46em}}
+    .tree ul{{list-style:none;border-left:2px solid #82b4b1;padding-left:1.25em;margin:.4em 0 1em .85em}}
+    .tree li{{margin:.55em 0;position:relative}}.tree li::before{{content:"";position:absolute;top:.65em;left:-1.25em;width:1em;border-top:2px solid #82b4b1}}
+    .tree .obs{{background:white;border:1px solid #cde0e3;padding:.6em 1em;border-radius:8px;max-width:30em;font-weight:600;min-width:14em}}
+    .tree .obs:target{{outline:3px solid #138976}}.tree small{{font-weight:400}}
+    .tree span{{font-size:.85em;color:#04665f;display:block;margin-bottom:.3em}}
+    .tree .hypothesis{{color:#8e4403;font-weight:bold}}.relations{{max-width:100%;margin-bottom:2em}}
+    @media print{{.tree{{max-height:none;overflow:visible}}.tree .obs{{break-inside:avoid}}}}
     @media(max-width:960px){{table,tbody,tr,td{{display:block}}thead{{display:none}}tr{{padding:14px;border:1px solid #acbdbf}}td{{padding:4px;border:0}}
       td:nth-child(4)::before{{content:"ATT&CK  ";color:#425b72;font-size:14px}}details code{{max-width:100%}}}}
     </style><header>BioCybe / {heading}</header><h1>{title}</h1>

@@ -232,8 +232,15 @@ def test_restore_cli_reversible_approval(lab, capsys):
     assert execute("restore", "--approve", approval) == 0
     receipt = json.loads(capsys.readouterr().out)["rollback_approval"]
     assert lab.target.read_bytes() == b"mode=pilot"
+    assert execute("audit", "--receipt", approval) == 2
+    assert execute("audit", "--receipt", receipt) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "restored"
     assert execute("rollback", "--approve", approval) == 2
     assert execute("rollback", "--approve", receipt) == 0
+    capsys.readouterr()
+    assert execute("audit", "--receipt", receipt) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["state"] == "reverted" and not result["reference_matches"]
     assert lab.target.read_bytes() == b"modified"
     assert execute("restore", "--approve", approval) == 2
 

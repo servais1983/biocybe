@@ -35,6 +35,16 @@ def register(parsers: Any) -> None:
     p.add_argument("--db", type=Path, required=True)
     p.add_argument("--journal", type=Path, required=True)
     p.add_argument("--days", type=int, default=14)
+    p = actions.add_parser("doctor", help="Contrôler la fraîcheur des mesures Nano")
+    p.add_argument("--db", type=Path, required=True)
+    p.add_argument("--max-age", type=int, default=180)
+    p = actions.add_parser("evaluate", help="Évaluer les signaux sur des fenêtres étiquetées")
+    p.add_argument("--journal", type=Path, required=True)
+    p.add_argument("--truth", type=Path, required=True)
+    p.add_argument("--kind")
+    p.add_argument("--min-precision", type=float)
+    p.add_argument("--min-recall", type=float)
+    p.add_argument("--max-delay-ms", type=int)
     actions.add_parser("check", help="Vérifier le profil et inspecter une fois sans publier")
     p = actions.add_parser("self-test", help="Exercice isolé avec deux fichiers temporaires")
     p.add_argument("--cycles", type=int, default=10, help="Cycles au repos, 1 à 10 000")
@@ -122,6 +132,21 @@ def exercise(cycles: int, html: Path | None = None) -> dict[str, Any]:
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     from .profile import approve, prepare
 
+    if args.action == "doctor":
+        from .evaluation import doctor
+
+        return doctor(args.db, args.max_age)
+    if args.action == "evaluate":
+        from .evaluation import evaluate
+
+        return evaluate(
+            args.journal,
+            args.truth,
+            kind=args.kind,
+            min_precision=args.min_precision,
+            min_recall=args.min_recall,
+            max_delay_ms=args.max_delay_ms,
+        )
     if args.action == "pilot-report":
         from .measurement import report
 

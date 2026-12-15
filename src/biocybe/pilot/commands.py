@@ -24,21 +24,39 @@ def register(parsers: Any) -> None:
     guard.add_parser("keygen", help="Nouvelle paire de clés Ed25519").add_argument(
         "directory", type=Path
     )
-    for action in ("seal", "verify", "snapshot", "plan", "restore", "rollback"):
+    for action in ("seal", "verify", "snapshot", "plan", "restore", "rollback", "audit"):
         p = guard.add_parser(action)
         p.add_argument("--seal", type=Path, required=True)
         p.add_argument("--private" if action == "seal" else "--public", type=Path, required=True)
         p.add_argument("--manifest", type=Path, default=Path("db/regeneration/baseline.json"))
         p.add_argument("--vault", type=Path, default=Path("db/regeneration/vault"))
-        if action in ("plan", "restore", "rollback"):
+        if action in ("plan", "restore", "rollback", "audit"):
             p.add_argument("target", type=Path)
             p.add_argument("--transaction", type=Path, required=True)
-            if action != "plan":
+            if action == "audit":
+                p.add_argument(
+                    "--receipt",
+                    required=True,
+                    dest="approve",
+                    help="Empreinte du reçu de restauration",
+                )
+            elif action != "plan":
                 p.add_argument("--approve", required=True)
         if action == "snapshot":
             p.add_argument("destination", type=Path)
 
     exchange = actions("exchange", "Échanger des empreintes signées entre pairs connus")
+    for action in ("train", "aggregate"):
+        p = exchange.add_parser(action, help="Calculer ou agréger des profils statistiques signés")
+        p.add_argument("--node", required=True)
+        p.add_argument("--group", required=True)
+        if action == "train":
+            p.add_argument("--private", type=Path, required=True)
+            p.add_argument("--out", type=Path, required=True)
+        else:
+            p.add_argument("--registry", type=Path, required=True)
+            p.add_argument("--inbox", type=Path, required=True)
+            p.add_argument("--state", type=Path, required=True)
     for action in ("publish", "receive", "sync"):
         p = exchange.add_parser(action)
         p.add_argument("--db", type=Path, default=Path("db/memory/immune_memory.db"))
@@ -49,15 +67,19 @@ def register(parsers: Any) -> None:
         p.add_argument("bundle", type=Path)
 
     dfir = actions("dfir", "Reconstituer un incident ou lancer un serveur MCP local")
+    p = dfir.add_parser("demo", help="Construire un dossier signé sur données fictives")
+    p.add_argument("--out", type=Path, required=True)
     for action in ("timeline", "mcp", "list"):
         p = dfir.add_parser(action)
         journal(p)
         if action == "timeline":
             p.add_argument("incident")
             p.add_argument("--html", type=Path)
+            p.add_argument("--events", type=Path, help="Export système JSONL du même hôte")
 
     p = dfir.add_parser("case", help="Constituer et signer le dossier d'un incident")
     journal(p)
+    p.add_argument("--events", type=Path, help="Export système JSONL du même hôte")
     p.add_argument("incident")
     p.add_argument("--private", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -67,6 +89,7 @@ def register(parsers: Any) -> None:
     source.add_argument("--registry", type=Path)
     p.add_argument("--tenant")
     p = dfir.add_parser("verify", help="Contrôler la signature et les pièces")
+    p.add_argument("--events", type=Path, help="Comparer l'export système au dossier signé")
     p.add_argument("directory", type=Path)
     p.add_argument("--public", type=Path, required=True)
     p.add_argument("--journal", type=Path)
@@ -345,7 +368,7 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
         if action == "keygen":
             return trust.generate(args.directory)
         paths = (Path(args.config), args.manifest, args.vault)
-        if action in ("plan", "restore", "rollback"):
+        if action in ("plan", "restore", "rollback", "audit"):
             from . import recovery
 
             return recovery.run(
@@ -363,6 +386,15 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
             return guard.snapshot(args.seal, args.public, *paths, args.destination)
         return {"ok": True, "manifest_sha256": guard.verify(args.seal, args.public, *paths)}
     if args.command == "exchange":
+        if action in ("train", "aggregate"):
+            from ..cli import _load_config
+            from . import federation
+
+            model = federation.local(_load_config(args.config) or {}, args.node, args.group)
+            if action == "train":
+                return federation.publish(model, args.private, args.out)
+            return federation.aggregate(model, args.registry, args.inbox, args.state)
+
         from ..memory import ImmuneMemory
         from . import exchange
 
@@ -375,11 +407,16 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
     if args.command == "dfir":
         from .dfir import Journal, html_report
 
+        if action == "demo":
+            from .exercise import run
+
+            return run(args.out)
+
         if action in ("case", "verify"):
             from . import case
 
             if action == "verify":
-                return case.verify(args.directory, args.public, args.journal)
+                return case.verify(args.directory, args.public, args.journal, events=args.events)
             if bool(args.registry) != bool(args.tenant):
                 raise ValueError("Indiquer --registry et --tenant ensemble")
             if args.registry:
@@ -394,6 +431,7 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
                 node=args.node,
                 fleet_db=args.fleet_db,
                 tenant=args.tenant,
+                events=args.events,
             )
         if action == "mcp":
             from .assistant import build
@@ -403,8 +441,7 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
         data = Journal(args.journal)
         if action == "list":
             return data.recent()
-        report = data.timeline(args.incident)
-        report["related"] = data.related(args.incident)
+        report = data.reconstruct(args.incident, args.events)
         if args.html:
             html_report(report, args.html)
         return report

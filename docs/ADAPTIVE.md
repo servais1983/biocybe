@@ -1,4 +1,4 @@
-# BioCybe 0.3.0rc3 · Guide du pilote
+# BioCybe 0.3.0rc4 · Guide du pilote
 
 Le pilote observe un poste et rassemble des pistes pour l’analyste. La console
 ne donne aucun ordre aux agents. Les fonctions de restauration se lancent à la

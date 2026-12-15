@@ -5,7 +5,11 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
-### Attribution des observations Nano
+### Pilote 0.3.0rc4
+
+- [Exercice DFIR et recette](docs/RECETTE_RC4.md) avec graphe des processus, imports JSONL Sysmon et ECS Linux, vérification des deux sources et rapport signé.
+- Évaluation sur des fenêtres indépendantes, contrôle de fraîcheur des mesures Nano et contrôle du reçu après restauration ou retour arrière.
+- Modèles statistiques signés entre pairs, agrégation par médianes et comparaison locale sans modification des seuils.
 
 - Vérification de l’instance de processus autour de la lecture des connexions TCP.
 - Liens fichier, processus et connexion dans le dossier DFIR et dans la console avec `--link-activity` sur les relais. Mettre à jour les collecteurs en premier.
