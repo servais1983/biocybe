@@ -1,4 +1,4 @@
-# BioCybe 0.3.0rc2 · Plusieurs clients et reprise de collecte
+# BioCybe 0.3.0rc3 · Plusieurs clients et reprise de collecte
 
 Le mode historique à un seul registre reste disponible. Le nouveau mode
 héberge jusqu’à 64 parcs dans le même processus, chacun avec sa propre base,
@@ -10,7 +10,7 @@ l’administrateur système. Le cloisonnement applicatif est prévu pour un SOC
 de confiance. Pour des domaines de confiance indépendants, séparer aussi les
 machines ou services, les comptes système et les origines Web. Le redémarrage
 local et la reprise sur sauvegarde nécessitent une seule instance active par
-base. Aucun mécanisme de réplication ou de bascule entre serveurs n’est inclus.
+base. Pour deux collecteurs distincts, consulter le [guide SOC](SOC.md).
 
 ## Préparer deux parcs de laboratoire
 
@@ -92,6 +92,7 @@ reçue. L’historique détaillé demeure dans le journal DFIR.
 
 | Option du relais | Effet |
 | --- | --- |
+| `--context` | Joindre les faits Nano minimisés aux nouvelles entrées |
 | `--queue-only` | Mettre en file sans connexion |
 | `--status` | Afficher le nombre de lignes en attente dans une file existante |
 | `--flush-only` | Vider une file existante sans devoir ouvrir le journal |

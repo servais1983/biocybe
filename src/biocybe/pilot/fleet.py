@@ -15,10 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from . import sequences, soc
 from .correlation import HEX, correlate, sightings
 from .trust import NODE, digest, encode
 
-SCHEMA = """
+SCHEMA = (
+    sequences.SCHEMA
+    + soc.SCHEMA
+    + """
 CREATE TABLE IF NOT EXISTS agents(
  node TEXT PRIMARY KEY, credential TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
  seen INTEGER NOT NULL DEFAULT 0, observed INTEGER NOT NULL DEFAULT 0,
@@ -37,11 +41,13 @@ CREATE TABLE IF NOT EXISTS sightings(
  node TEXT NOT NULL, signal_id TEXT NOT NULL, occurred INTEGER NOT NULL,
  tag TEXT NOT NULL, PRIMARY KEY(node,signal_id)
 );
+CREATE INDEX IF NOT EXISTS sightings_tag ON sightings(tag,occurred);
 CREATE INDEX IF NOT EXISTS sighting_window ON sightings(occurred DESC,node,signal_id);
 CREATE TABLE IF NOT EXISTS deliveries(
  destination TEXT PRIMARY KEY, position INTEGER NOT NULL
 );
 """
+)
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:.+-]{0,95}")
 STALE = 180
 
@@ -113,6 +119,8 @@ def validate_events(data: dict, now: int) -> None:
             )
         ):
             raise ValueError("Techniques incorrectes")
+
+    sequences.validate(data, now)
 
 
 class Fleet:
@@ -211,7 +219,7 @@ class Fleet:
             ).fetchone()
             if not row or not token or not hmac.compare_digest(row[0], digest(token.encode())):
                 raise PermissionError("Agent inconnu")
-            if not isinstance(data, dict) or set(data) != {"alerts", "sightings"}:
+            if not isinstance(data, dict) or set(data) - {"facts"} != {"alerts", "sightings"}:
                 raise ValueError("Historique invalide")
             validate_events(data, now)
             if not data["alerts"] and not data["sightings"]:
@@ -220,6 +228,8 @@ class Fleet:
 
     @staticmethod
     def _insert_events(db: sqlite3.Connection, node: str, data: dict, now: int) -> int:
+        if data.get("facts"):
+            sequences.persist(db, node, data["facts"])
         if "sightings" in data:
             db.execute("DELETE FROM sightings WHERE occurred < ?", (now - 86400,))
             db.executemany(
@@ -343,6 +353,7 @@ def console_page(
     node: str | None,
     *,
     demo_at: int | None = None,
+    can_investigate: bool = False,
 ) -> Any:
     from datetime import datetime, timezone
 
@@ -354,6 +365,7 @@ def console_page(
             data=data,
             tenant=fleet.tenant,
             demo=demo_at is not None,
+            can_investigate=can_investigate,
             q=q,
             state=state,
             offset=offset,
@@ -368,8 +380,14 @@ def console_page(
     )
 
 
-def create_app(fleet: Fleet, admin: str) -> Any:
-    """Console en lecture seule. Administration des jetons uniquement sur le serveur."""
+def create_app(
+    fleet: Fleet,
+    admin: str,
+    *,
+    users: dict[str, tuple[str, str]] | None = None,
+    replica_secret: str | None = None,
+) -> Any:
+    """Rôles définis par le registre. Administration des jetons uniquement sur le serveur."""
     from datetime import timedelta
 
     from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
@@ -377,7 +395,27 @@ def create_app(fleet: Fleet, admin: str) -> Any:
     if len(admin) < 40:
         raise ValueError("BIOCYBE_FLEET_ADMIN doit contenir au moins 40 caractères aléatoires")
     app = Flask(__name__, static_folder=None, template_folder="views")
-    app.secret_key = hmac.digest(admin.encode(), b"biocybe.console.session.v1", "sha256")
+    accounts = {"admin": ("viewer", admin), **(users or {})}
+    tokens = [token for _, token in accounts.values()]
+    if replica_secret is not None:
+        tokens.append(replica_secret)
+        if not fleet.tenant:
+            raise ValueError("Client requis pour la réplication")
+    if (
+        accounts["admin"] != ("viewer", admin)
+        or len(set(tokens)) != len(tokens)
+        or any(len(token) < 40 for token in tokens)
+        or any(
+            not soc.ACTOR.fullmatch(name) or role not in soc.ROLES
+            for name, (role, _) in accounts.items()
+        )
+    ):
+        raise ValueError("Comptes SOC invalides")
+    app.secret_key = hmac.digest(
+        admin.encode(),
+        encode(["biocybe.session.v3", fleet.tenant, accounts, replica_secret is not None]),
+        "sha256",
+    )
     app.config.update(
         MAX_CONTENT_LENGTH=98304,
         SESSION_COOKIE_SECURE=True,
@@ -388,9 +426,6 @@ def create_app(fleet: Fleet, admin: str) -> Any:
     )
 
     if fleet.tenant:
-        app.secret_key = hmac.digest(
-            admin.encode(), encode(["biocybe.session.v2", fleet.tenant]), "sha256"
-        )
         app.config.update(
             SESSION_COOKIE_NAME="biocybe_" + fleet.tenant,
             SESSION_COOKIE_PATH="/t/" + fleet.tenant + "/",
@@ -408,11 +443,109 @@ def create_app(fleet: Fleet, admin: str) -> Any:
         )
         return response
 
+    def identify(token):
+        return next(
+            (
+                name
+                for name, (_, secret) in accounts.items()
+                if hmac.compare_digest(token.encode(), secret.encode())
+            ),
+            None,
+        )
+
     def auth():
-        token = request.headers.get("Authorization", "")
-        if token:
-            return hmac.compare_digest(token.encode(), b"Bearer " + admin.encode())
-        return session.get("viewer")
+        header = request.headers.get("Authorization")
+        if header is not None:
+            return identify(header[7:]) if header.startswith("Bearer ") else None
+        name = session.get("actor")
+        return name if name in accounts else None
+
+    @app.post("/v1/replica/reviews")
+    def replication():
+        if replica_secret is None:
+            abort(404)
+        if not hmac.compare_digest(
+            request.headers.get("Authorization", "").encode(), b"Bearer " + replica_secret.encode()
+        ):
+            abort(401)
+        try:
+            payload = request.get_json()
+            if not isinstance(payload, dict):
+                abort(400)
+            return jsonify(soc.receive(fleet, payload))
+        except soc.Conflict:
+            abort(409)
+        except (ValueError, TypeError, KeyError, PermissionError, RecursionError, OverflowError):
+            abort(400)
+
+    @app.route("/soc", methods=["GET", "POST"])
+    @app.route("/v1/investigations", methods=["GET", "POST"], endpoint="api_investigations")
+    def investigations():
+        from .dfir import utc
+
+        actor = auth()
+        if not actor:
+            abort(401)
+        role = accounts[actor][0]
+        if role == "viewer":
+            abort(403)
+        api = request.endpoint == "api_investigations"
+        try:
+            if request.method == "POST":
+                if replica_secret is not None:
+                    abort(403)
+                if api:
+                    if "Authorization" not in request.headers:
+                        abort(403)
+                    change = request.get_json()
+                    if not isinstance(change, dict):
+                        abort(400)
+                else:
+                    change = request.form.to_dict()
+                    if (
+                        "Authorization" in request.headers
+                        or not session.get("csrf")
+                        or not hmac.compare_digest(
+                            change.pop("csrf", "").encode(), session["csrf"].encode()
+                        )
+                    ):
+                        abort(403)
+                    change["revision"] = int(change.get("revision", ""))
+                added = soc.review(fleet, actor, role, change)
+                if api:
+                    return jsonify(added), 201
+                return redirect(
+                    url_for("investigations", node=added["node"], incident=added["incident"]), 303
+                )
+            data = soc.investigations(
+                fleet,
+                request.args.get("node"),
+                request.args.get("incident"),
+                request.args.get("state", ""),
+                int(request.args.get("offset", 0)),
+            )
+            data.update(actor=actor, role=role, replica=replica_secret is not None)
+            if api:
+                return jsonify(data)
+            return render_template(
+                "soc.html",
+                data=data,
+                states=soc.STATES,
+                actions=soc.ACTIONS,
+                kinds=sequences.KINDS,
+                metrics=sequences.METRICS,
+                page=soc.PAGE,
+                stamp=lambda t: utc(t)[:19].replace("T", " "),
+                csrf=session.get("csrf") if "Authorization" not in request.headers else None,
+            )
+        except soc.Conflict:
+            return ("Cette enquête a changé. Rechargez la page avant de réessayer.", 409)
+        except PermissionError:
+            abort(403)
+        except LookupError:
+            abort(404)
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            abort(400)
 
     @app.post("/v1/agents/<node>/report")
     def ingest(node):
@@ -443,11 +576,13 @@ def create_app(fleet: Fleet, admin: str) -> Any:
 
     @app.post("/login")
     def login():
-        if not hmac.compare_digest(request.form.get("token", "").encode(), admin.encode()):
+        actor = identify(request.form.get("token", ""))
+        if not actor:
             abort(401)
         session.clear()
         session.permanent = True
-        session["viewer"] = True
+        session["actor"] = actor
+        session["csrf"] = secrets.token_urlsafe(32)
         return redirect(url_for("show"))
 
     @app.post("/logout")
@@ -461,7 +596,8 @@ def create_app(fleet: Fleet, admin: str) -> Any:
     @app.get("/v1/correlations")
     @app.get("/")
     def show():
-        if not auth():
+        actor = auth()
+        if not actor:
             if request.path != "/":
                 abort(401)
             return render_template("fleet.html", data=None, tenant=fleet.tenant)
@@ -491,7 +627,9 @@ def create_app(fleet: Fleet, admin: str) -> Any:
             data = fleet.overview(q, state, offset)
             if request.path != "/":
                 return jsonify(data)
-            return console_page(fleet, data, q, state, offset, node)
+            return console_page(
+                fleet, data, q, state, offset, node, can_investigate=accounts[actor][0] != "viewer"
+            )
         except (ValueError, OverflowError):
             abort(400)
 

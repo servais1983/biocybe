@@ -438,4 +438,5 @@ nanocells:
   # pilot_db: "db/nano/pilot.sqlite"  # mesures uniquement sur demande
   behavior:
     enabled: false         # observations locales, jamais de réponse automatique
+    joint: false           # déviations modérées simultanées sur deux métriques
     db: "db/nano/behavior.sqlite"

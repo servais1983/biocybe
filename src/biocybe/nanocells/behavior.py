@@ -23,8 +23,10 @@ PERSISTENCE = 3
 class Behavior:
     """Un producteur par poste. Aucun apprentissage pendant une dérive."""
 
-    def __init__(self, path: Path, profile_sha256: str, interval: int):
+    def __init__(self, path: Path, profile_sha256: str, interval: int, *, joint: bool = False):
         self.path = path
+        self.joint = joint
+        self.moderate = dict.fromkeys(FLOORS, 0)
         self.scope = digest(encode([platform.node(), profile_sha256]))
         self.period = max(interval, 60)
         self.last: tuple[float, int] | None = None
@@ -53,6 +55,7 @@ class Behavior:
 
     def reset(self) -> None:
         self.active = []
+        self.moderate = dict.fromkeys(FLOORS, 0)
         self.streak = dict.fromkeys(FLOORS, 0)
 
     def observe(self, values: tuple[int, int, int], *, learn: bool) -> list[dict[str, Any]]:
@@ -72,6 +75,8 @@ class Behavior:
                 raise ValueError("Base comportementale associée à un autre poste ou profil")
             self.samples = len(rows)
             active = []
+            candidates = []
+            paired = False
             if self.samples >= WARMUP:
                 for i, (metric, floor) in enumerate(FLOORS.items()):
                     history = [row[i + 1] for row in rows]
@@ -79,6 +84,22 @@ class Behavior:
                     mad = median(abs(n - center) for n in history)
                     threshold = center + max(floor, 6 * mad)
                     self.streak[metric] = self.streak[metric] + 1 if values[i] > threshold else 0
+                    if self.joint:
+                        lower = (threshold + center) / 2
+                        self.moderate[metric] = (
+                            self.moderate[metric] + 1 if values[i] > lower else 0
+                        )
+                        if self.moderate[metric] >= PERSISTENCE:
+                            candidates.append(
+                                dict(
+                                    metric=metric,
+                                    value=values[i],
+                                    median=center,
+                                    threshold=lower,
+                                    samples=self.samples,
+                                    joint=True,
+                                )
+                            )
                     if self.streak[metric] >= PERSISTENCE:
                         active.append(
                             dict(
@@ -89,7 +110,11 @@ class Behavior:
                                 samples=self.samples,
                             )
                         )
-            if learn and not any(self.streak.values()):
+                paired = sum(n > 0 for n in self.moderate.values()) >= 2
+                if len(candidates) >= 2:
+                    strong = {f["metric"] for f in active}
+                    active.extend(c for c in candidates if c["metric"] not in strong)
+            if learn and not paired and not any(self.streak.values()):
                 db.execute(
                     "INSERT INTO behavior_v1(scope,processes,memory_percent,sent_kib_s) VALUES(?,?,?,?)",
                     (self.scope, *values),
@@ -109,4 +134,9 @@ def configured(config: dict[str, Any], interval: int) -> Behavior | None:
         raise ValueError("nanocells.behavior.enabled doit être booléen")
     if not options.get("enabled"):
         return None
-    return Behavior(Path(options.get("db", "db/nano/behavior.sqlite")), config["sha256"], interval)
+    joint = options.get("joint", False)
+    if type(joint) is not bool:
+        raise ValueError("nanocells.behavior.joint doit être booléen")
+    return Behavior(
+        Path(options.get("db", "db/nano/behavior.sqlite")), config["sha256"], interval, joint=joint
+    )
