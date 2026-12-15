@@ -43,7 +43,7 @@ textarea{width:100%;margin:7px 0;resize:vertical}button{cursor:pointer}button:ho
 <div class="grid"><aside aria-label="Liste des enquêtes">
 <nav aria-label="Filtrer">
 {% for value,text in [('', 'Toutes')] + (states.items()|list) %}
-<a aria-current="{{'true' if data.filter==value else 'false'}}" href="{{url_for('investigations',state=value)}}">{{text}}</a>
+<a aria-current="{{'true' if data.filter==value else 'false'}}" href="{{url_for('investigations',state=value)}}">{{'Clôturées' if value=='closed' else text}}</a>
 {% endfor %}
 </nav>
 {% for c in data.cases %}
@@ -66,7 +66,7 @@ href="{{url_for('investigations',node=c.node,incident=c.incident,state=data.filt
 <p class="muted">{{d.owner or 'Non attribuée'}} · Révision {{d.revision}} · {{d.signals|length}} signaux Nano</p>
 {% for event in d.events %}
 <div class="line row"><time>{{stamp(event.occurred)}}</time><b>{{{'local':'Locale','systemic':'Systémique','resolved':'Résolution du poste'}[event.level]}}</b>
-<span>{{event.kind}}</span><small>{{event.techniques|join(' · ')}}</small></div>
+<span>{{kinds.get(event.kind,event.kind)}}</span><small>{{event.techniques|join(' · ')}}</small></div>
 {% endfor %}
 </section>
 <section>

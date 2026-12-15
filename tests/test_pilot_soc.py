@@ -329,7 +329,13 @@ def _https(site, cert, key, mode):
             # Effectuer l'écriture puis perdre sa réponse avant le retour au poste.
             reply = Response.from_app(app, environ)
             assert reply.status_code == 200
-            return Response(status=503)(environ, start_response)
+            if path.endswith("/replica/reviews") and not reply.json["seq"]:
+                return reply(environ, start_response)
+            # Succès apparent suivi d'une coupure au milieu du corps HTTP.
+            start_response(
+                "200 OK", [("Content-Type", "application/json"), ("Content-Length", "120")]
+            )
+            return [b'{"accepted":']
         return app(environ, start_response)
 
     server = make_server("127.0.0.1", 0, router, ssl_context=(cert, key))
@@ -426,7 +432,7 @@ def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys):
         assert recovered["primary"]["inserted"] == 1
         assert len(db.events()) == len(other.events()) == 2
         soc.review(db, "alice", "analyst", TAKE)
-        for i in range(1, 18):
+        for i in range(1, 34):
             soc.review(
                 db,
                 "alice",
@@ -436,11 +442,12 @@ def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys):
         b["drop"] = "/replica/reviews"
         cli(sync, 2)
         b.clear()
+        assert soc.investigations(other, **PAIR)["detail"]["revision"] == 16
         assert cli(sync, 1)["pending"] == 2
         assert cli(sync)["sent"] == 2
         assert cli(sync)["sent"] == 0
         a["down"] = True
-        assert cli(watch)["result"]["detail"]["revision"] == 18
+        assert cli(watch)["result"]["detail"]["revision"] == 34
         b["down"] = True
         cli(watch, 2)
         assert cli(mirror, 1)["active"] is None
@@ -449,7 +456,7 @@ def test_failover_replay_and_sync_over_https(tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("BIOCYBE_SOC_TOKEN", "x" * 45)
         cli(watch, 2)
         with closing(other.connect()) as conn, conn:
-            conn.execute("UPDATE reviews SET hash='bad' WHERE seq=18")
+            conn.execute("UPDATE reviews SET hash='bad' WHERE seq=34")
         cli(sync, 2)
 
 
