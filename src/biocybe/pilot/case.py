@@ -32,7 +32,9 @@ def _links(report: dict, node: str, db: Path, tenant: str | None) -> dict:
         for match in links["matches"]
         if any(
             ev["node"] == node
-            and ev["reference"] in (signals if match["basis"] == "file" else alerts)
+            and ev.get("incident", report["incident"]) == report["incident"]
+            and ev["reference"] in (alerts if match["basis"] == "technique" else signals)
+            and all(sid in signals for sid in ev.get("chain", []))
             for ev in match["evidence"]
         )
     ]

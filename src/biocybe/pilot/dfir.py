@@ -214,7 +214,9 @@ class Journal:
         facts.sort(key=lambda s: (s["occurred_ms"], s["signal_id"]))
         return {
             "incident": key,
-            "activity": activity.resolve([f for f in facts if f["signal_id"] not in conflicts]),
+            "activity": activity.resolve(
+                [f for f in facts if f["signal_id"] not in conflicts], limit=activity.CASE_LIMIT
+            ),
             "journal_sha256": self.sha256,
             "signals": len(seen),
             "missing_signals": max(0, expected - len(seen)),
@@ -275,12 +277,20 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
             if links["truncated"]:
                 summary += "<p>Résultats partiels.</p>"
             for match in links["matches"]:
-                label = "Même contenu" if match["basis"] == "file" else match["criterion"]
+                label = match.get("label") or (
+                    "Même contenu" if match["basis"] == "file" else match["criterion"]
+                )
                 summary += f"<p><b>{escape(label)} · {match['hosts']} postes</b></p>"
                 for ev in match["evidence"]:
-                    summary += f"<small>{utc(ev['time'])} · {escape(ev['node'])} · {escape(ev['reference'])}</small>"
+                    reference = " → ".join(ev.get("chain") or [ev["reference"]])
+                    summary += f"<small>{utc(ev['time'])} · {escape(ev['node'])} · {escape(reference)}</small>"
     if links_nano := report.get("activity"):
-        if links_nano["chains"] or links_nano["incomplete"] or links_nano["outside_window"]:
+        if (
+            links_nano["chains"]
+            or links_nano["incomplete"]
+            or links_nano["outside_window"]
+            or links_nano.get("orphan_processes")
+        ):
             summary += f"<h2>Liens observés par Nano</h2><p>{activity.CAUTION}</p>"
             for file_id, proc_id, net_id in links_nano["chains"]:
                 summary += (
@@ -290,10 +300,13 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
                 )
             summary += (
                 f"<small>Liens incomplets ou incohérents · {int(links_nano['incomplete'])}"
+                f" · Processus sans référence cohérente au fichier · {int(links_nano.get('orphan_processes', 0))}"
                 f" · Hors des cinq minutes · {int(links_nano['outside_window'])}</small>"
             )
             if links_nano["truncated"]:
-                summary += f"<p>Affichage limité aux {activity.LIMIT} derniers rapprochements.</p>"
+                summary += (
+                    f"<p>Affichage limité aux {activity.CASE_LIMIT} derniers rapprochements.</p>"
+                )
     if "graph" in report:
         summary += graph.render(report["graph"])
     lines = [

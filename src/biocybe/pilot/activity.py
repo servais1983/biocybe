@@ -12,6 +12,7 @@ CONNECTION = "drift_connection"
 SOURCES = {FILE: "nano.integrity", PROCESS: "nano.sentinel", CONNECTION: "nano.network"}
 SIGNAL_ID = re.compile(r"[0-9a-f]{12}")
 LIMIT = 20
+CASE_LIMIT = 48  # Au plus 3 x 48 + 2 x 48 nœuds avant enrichissement
 CAUTION = (
     "Le capteur associe un chemin à une instance de processus et à ses connexions TCP. "
     "Ces observations ne prouvent ni le chargement du contenu modifié ni une attaque."
@@ -49,14 +50,14 @@ def project(signal: dict) -> dict:
     return ctx if valid_context(kind, signal["signal_id"], ctx) else {}
 
 
-def resolve(facts: list[dict]) -> dict[str, Any]:
+def resolve(facts: list[dict], *, limit: int = LIMIT) -> dict[str, Any]:
     """Rattacher les références dans les deux sens d'arrivée, jamais au plus proche voisin."""
     index = {f["signal_id"]: f for f in facts}
     chains: list[list[str]] = []
     pairs: list[list[str]] = []
     pairs_truncated = False
     truncated = False
-    incomplete = outside = 0
+    incomplete = outside = orphan_processes = 0
     for end in reversed(facts):
         if end["kind"] == PROCESS and end["context"].get("parent"):
             file = index.get(end["context"]["parent"])
@@ -66,10 +67,17 @@ def resolve(facts: list[dict]) -> dict[str, Any]:
                 and file["context"].get("modified") is True
                 and 0 <= end["occurred_ms"] - file["occurred_ms"] <= WINDOW * 1000
             ):
-                if len(pairs) < LIMIT:
+                if len(pairs) < limit:
                     pairs.append([file["signal_id"], end["signal_id"]])
                 else:
                     pairs_truncated = True
+            elif (
+                not file
+                or file["kind"] != FILE
+                or not file["context"].get("modified")
+                or file["occurred_ms"] > end["occurred_ms"]
+            ):
+                orphan_processes += 1
         if end["kind"] != CONNECTION or not end["context"]:
             continue
         proc = index.get(end["context"].get("parent"))
@@ -85,7 +93,7 @@ def resolve(facts: list[dict]) -> dict[str, Any]:
             incomplete += 1
         elif end["occurred_ms"] - start["occurred_ms"] > WINDOW * 1000:
             outside += 1
-        elif len(chains) >= LIMIT:
+        elif len(chains) >= limit:
             truncated = True
         else:
             chains.append([start["signal_id"], proc["signal_id"], end["signal_id"]])
@@ -96,4 +104,5 @@ def resolve(facts: list[dict]) -> dict[str, Any]:
         "truncated": truncated,
         "incomplete": incomplete,
         "outside_window": outside,
+        "orphan_processes": orphan_processes,
     }

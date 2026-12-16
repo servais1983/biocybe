@@ -1,4 +1,4 @@
-# BioCybe 0.3.0rc6 · Plusieurs clients et reprise de collecte
+# BioCybe 0.3.0rc7 · Plusieurs clients et reprise de collecte
 
 Le mode historique à un seul registre reste disponible. Le nouveau mode
 héberge jusqu’à 64 parcs dans le même processus, chacun avec sa propre base,

@@ -197,6 +197,7 @@ def build(report: dict, records: list[dict], events: Path | None = None) -> dict
             or report["missing_signals"]
             or report["conflicts"]
             or report["activity"]["incomplete"]
+            or report["activity"].get("orphan_processes", 0)
             or graph["truncated"]
             or graph["ambiguous"]
             or graph["unmatched"]
