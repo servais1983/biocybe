@@ -6,18 +6,16 @@ import json
 import platform
 import tempfile
 import time
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..inflammation import IncidentStore, InflammationEngine
 from ..pilot.trust import digest, encode, generate, save_new
 from .evaluation import evaluate
 from .profile import approve, prepare
-from .service import NanoService
+from .trial import MODES as MODES
+from .trial import collectors
 
-MODES = ("periodic", "events")
 GAP_MS = 1500
 
 
@@ -98,40 +96,15 @@ def _matched(journal: Path, rows: list[dict], expected: dict) -> bool:
     return True
 
 
-def _measure(root: Path, rounds: int) -> dict[str, Any]:
+def _measure(root: Path, rounds: int, resources: bool = False) -> dict[str, Any]:
     files = [root / str(i) / "witness.txt" for i in range(rounds)]
     for target in files:
         target.parent.mkdir()
     key = generate(root / "issuer")
     prepare([], files, None, root / "draft")
     config = approve(root / "draft", root / "issuer/private.key", root / "profile")
-    sensors = {}
     truth = root / "truth"
-    with ExitStack() as stack:
-        for mode in MODES:
-            journal = root / mode
-            save_new(journal, b"")
-            engine = InflammationEngine(host="lab", store=IncidentStore(journal))
-            sensor = NanoService(
-                {
-                    **config,
-                    "publisher": key["public"],
-                    "interval": 1,
-                    "file_events": mode == "events",
-                    "cycle_log": str(root / (mode + ".cycles")),
-                },
-                engine,
-            )
-            sensor.start()
-            stack.callback(sensor.stop)
-            sensors[mode] = sensor
-        deadline = time.monotonic() + 10
-        while not all(s.snapshot()["scans"] for s in sensors.values()):
-            if time.monotonic() > deadline:
-                raise ValueError("Collecte non démarrée dans le délai")
-            time.sleep(0.02)
-        if not sensors["events"].snapshot()["events_active"]:
-            raise ValueError("Notifications système indisponibles pour cet essai")
+    with collectors(root, {**config, "publisher": key["public"]}, resources) as readings:
         origin = time.monotonic()
         epoch = time.time_ns() // 1_000_000
         rows = _schedule(epoch + 500, rounds)
@@ -139,8 +112,7 @@ def _measure(root: Path, rounds: int) -> dict[str, Any]:
         expected, jitter = _write(root, rows, files, epoch, origin)
     results: dict[str, Any] = {}
     valid = jitter < 100
-    for mode, sensor in sensors.items():
-        stats = sensor.snapshot()
+    for mode, stats in readings.items():
         journal = root / mode
         score = evaluate(
             journal, truth, kind="decoy_tamper", cycles=root / (mode + ".cycles"), max_gap_ms=GAP_MS
@@ -158,6 +130,9 @@ def _measure(root: Path, rounds: int) -> dict[str, Any]:
             "scans": stats["scans"],
             "errors": stats["errors"],
             "event_scans": stats["event_scans"],
+            "event_failures": stats["event_failures"],
+            "event_recoveries": stats["event_recoveries"],
+            **({"resources": stats["resources"]} if resources else {}),
             "matched": matched,
             "score": score,
         }
@@ -180,13 +155,13 @@ def _measure(root: Path, rounds: int) -> dict[str, Any]:
     }
 
 
-def run(out: Path, rounds: int = 12) -> dict[str, Any]:
+def run(out: Path, rounds: int = 12, *, resources: bool = False) -> dict[str, Any]:
     if type(rounds) is not int or not 4 <= rounds <= 32:
         raise ValueError("Prévoir entre 4 et 32 paires de fenêtres")
     if out.exists() or out.is_symlink() or not out.parent.is_dir():
         raise ValueError("Choisir un nouveau fichier de résultats")
     with tempfile.TemporaryDirectory() as work:
-        result = _measure(Path(work).resolve(), rounds)
+        result = _measure(Path(work).resolve(), rounds, resources)
     save_new(out, encode(result))
     return {
         "ok": result["ok"],
@@ -195,7 +170,10 @@ def run(out: Path, rounds: int = 12) -> dict[str, Any]:
         "report": str(out),
         "max_write_offset_ms": result["max_write_offset_ms"],
         **{
-            name: {k: mode["score"][k] for k in ("tp", "tn", "fp", "fn", "delay_p95_ms")}
+            name: {
+                **{k: mode["score"][k] for k in ("tp", "tn", "fp", "fn", "delay_p95_ms")},
+                **({"resources": mode["resources"]} if resources else {}),
+            }
             for name, mode in result["modes"].items()
         },
     }

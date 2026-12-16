@@ -59,6 +59,11 @@ def register(parsers: Any) -> None:
         help="Comparer les lectures périodiques et les notifications sur les mêmes témoins",
     )
     p.add_argument("--rounds", type=int, default=12)
+    p.add_argument(
+        "--resources",
+        action="store_true",
+        help="Isoler les deux capteurs pour mesurer le CPU, la mémoire et le nombre de fils",
+    )
     p.add_argument("--out", type=Path, required=True)
     actions.add_parser("check", help="Vérifier le profil et inspecter une fois sans publier")
     p = actions.add_parser("self-test", help="Exercice isolé avec deux fichiers temporaires")
@@ -150,7 +155,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "benchmark":
         from .benchmark import run
 
-        return run(args.out, args.rounds)
+        return run(args.out, args.rounds, resources=args.resources)
     if args.action == "doctor":
         from .evaluation import doctor
 
