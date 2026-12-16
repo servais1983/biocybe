@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS nano_facts(
  occurred_ms INTEGER NOT NULL, kind TEXT NOT NULL, context TEXT NOT NULL,
  PRIMARY KEY(node,signal_id,incident)
 );
+CREATE INDEX IF NOT EXISTS facts_time ON nano_facts(occurred_ms DESC,node,incident,signal_id);
 CREATE INDEX IF NOT EXISTS facts_window ON nano_facts(node,occurred_ms);
 CREATE INDEX IF NOT EXISTS facts_by_incident ON nano_facts(node,incident);
 """
@@ -114,7 +115,7 @@ def persist(db: sqlite3.Connection, node: str, items: list[dict]) -> None:
         WHEN nano_facts.kind=excluded.kind AND nano_facts.occurred_ms=excluded.occurred_ms
             AND nano_facts.context='{}' THEN excluded.context
         ELSE '{"conflict":true}' END
-        WHERE nano_facts.kind IN ('integrity_change','process_path_drift','drift_connection')
+        WHERE nano_facts.kind IN ('integrity_change','process_path_drift','drift_connection','behavior_surge')
         AND (nano_facts.kind!=excluded.kind OR nano_facts.occurred_ms!=excluded.occurred_ms
         OR (excluded.context!='{}' AND nano_facts.context!=excluded.context))""",
         [
@@ -188,7 +189,7 @@ def analyze(db: sqlite3.Connection, node: str, key: str) -> dict[str, Any]:
                 "steps": candidate,
             }
         )
-    spikes = [s for s in signals if s["kind"] == "behavior_surge"]
+    spikes = [s for s in signals if s["kind"] == "behavior_surge" and "metric" in s["context"]]
     if spikes:
         anchor = spikes[-1]
         radius = WINDOW * 1000
@@ -202,6 +203,7 @@ def analyze(db: sqlite3.Connection, node: str, key: str) -> dict[str, Any]:
             n
             for n in neighbors[:256]
             if n["signal_id"] != anchor["signal_id"]
+            and "metric" in n["context"]
             and n["context"]["metric"] != anchor["context"]["metric"]
         ]
         if others:
@@ -229,6 +231,7 @@ def analyze(db: sqlite3.Connection, node: str, key: str) -> dict[str, Any]:
         "signals": signals,
         "sequences": matches,
         "activity_incomplete": links["incomplete"],
+        "activity_orphans": links["orphan_processes"],
         "activity_ambiguous": ambiguous,
         "activity_conflicts": [s["signal_id"] for s in signals if s["context"].get("conflict")],
         "activity_outside_window": links["outside_window"],

@@ -5,6 +5,13 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Pilote 0.3.0rc7
+
+- Le journal regroupe les mises à jour Nano et reprend les lots interrompus sans renvoyer les notifications.
+- Les métriques suivent les écritures, les refus et les cycles incomplets.
+- Les dossiers DFIR signalent les références de processus manquantes. La vue du parc rapproche les hausses communes et les chaînes observées sur plusieurs postes.
+- [Recette RC7](docs/RECETTE_RC7.md) avec lots de fichiers, écritures voisines et contrôles après arrêt brutal.
+
 ### Pilote 0.3.0rc6
 
 - Sous Linux, les dossiers d’un profil Nano partagent une file inotify lue par le fil de collecte existant.

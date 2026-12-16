@@ -147,6 +147,10 @@ class NanoService:
             event_overflows=0,
             event_recoveries=0,
             trace_errors=0,
+            below_threshold=0,
+            visibility_gaps=0,
+            consecutive_gaps=0,
+            last_healthy=0,
         )
 
     def start(self) -> None:
@@ -177,6 +181,7 @@ class NanoService:
 
     def snapshot(self) -> dict[str, int]:
         stats = self._stats.copy()
+        stats.update(self.engine.journal_status())
         if self.behavior:
             stats["behavior_samples"] = self.behavior.samples
             stats["behavior_active"] = len(self.behavior.active)
@@ -248,10 +253,10 @@ class NanoService:
                         raise RuntimeError("Abonnement interrompu")
                 except Exception as exc:
                     self._watch_failed(exc)
+            healthy = before == (self._stats["errors"], self._stats["limited"]) and (
+                not self.file_events or self._watch is not None
+            )
             if self._trace:
-                healthy = before == (self._stats["errors"], self._stats["limited"]) and (
-                    not self.file_events or self._watch is not None
-                )
                 try:
                     self._trace.record(emitted, healthy)
                 except (OSError, ValueError):
@@ -263,6 +268,12 @@ class NanoService:
                     except OSError:
                         logger.warning("Échec de fermeture de la trace")
                     self._trace = None
+            if healthy and not self._stats["trace_errors"]:
+                self._stats["last_healthy"] = int(time.time())
+                self._stats["consecutive_gaps"] = 0
+            else:
+                self._stats["consecutive_gaps"] += 1
+                self._stats["visibility_gaps"] += 1
             if self._stop.is_set():
                 break
             if not self._watch:
@@ -488,13 +499,20 @@ class NanoService:
             previous = seen.get(key) or self._prior.get(key)
             if previous is None:
                 self._recovery(sig)
-                self.engine.ingest(sig)
                 emitted.append(sig)
             seen[key] = previous or sig.signal_id
             if sig.kind == "integrity_change":
                 files[entity] = seen[key]
             elif sig.kind == "process_path_drift":
                 instances[instance] = seen[key]
+        status = self.engine.journal_status()
+        below = self.engine.ingest_nano(emitted)
+        self._stats["below_threshold"] += below
+        current = self.engine.journal_status()
+        if current.get("journal_degraded") or current.get("journal_dropped") != status.get(
+            "journal_dropped"
+        ):
+            self._stats["errors"] += 1
         self._prior = seen
         # La décroissance seule ne signifie pas que le fichier est revenu à
         # sa référence. Le maintien expire si le collecteur cesse de répondre.

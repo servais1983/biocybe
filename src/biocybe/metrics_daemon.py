@@ -163,6 +163,17 @@ class DaemonMetricsServer:
                             "event_overflows",
                             "event_recoveries",
                             "trace_errors",
+                            "visibility_gaps",
+                            "consecutive_gaps",
+                            "last_healthy",
+                            "below_threshold",
+                            "journal_enabled",
+                            "journal_batches",
+                            "journal_failures",
+                            "journal_replays",
+                            "journal_dropped",
+                            "journal_degraded",
+                            "journal_buffered_bytes",
                         ):
                             gauge = GaugeMetricFamily(
                                 f"biocybe_nano_{key}", f"Nanocellules · {key}"

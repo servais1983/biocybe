@@ -19,7 +19,7 @@ résultat des tests et la provenance de l’archive. Extraire les deux paquets
 lancer les commandes suivantes.
 
 ```bash
-python -m pip install ./biocybe-0.3.0rc6-py3-none-any.whl
+python -m pip install ./biocybe-0.3.0rc7-py3-none-any.whl
 python -m pip install --no-index --find-links . biocybe-nanocells
 biocybe nano self-test --cycles 100 --html mon-exercice.html
 ```
@@ -167,6 +167,9 @@ contre les modifications non autorisées.
   au maximum par incident. Régler `inflammation.focus_seconds` entre 0 et 600,
   et `focus_max_updates` entre 1 et 100. Zéro seconde désactive la fenêtre.
   `record_updates: true` conserve séparément toutes les mises à jour.
+  Depuis la [RC7](RECETTE_RC7.md), le dernier état des incidents modifiés
+  par Nano pendant un cycle est conservé indépendamment de ce plafond.
+  Le journal et son lot temporaire demandent un seul processus rédacteur.
 - Un écart inchangé ne génère pas une alerte par cycle. Tant qu’il est observé,
   l’incident reste ouvert sans augmenter le score. Après trois intervalles sans
   confirmation, la résolution par décroissance reprend. Une nouvelle empreinte

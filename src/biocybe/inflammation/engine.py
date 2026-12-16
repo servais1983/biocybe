@@ -42,6 +42,7 @@ Garanties
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -54,6 +55,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .durable import LIMIT as JOURNAL_LIMIT
+from .durable import DurableLog
 
 logger = logging.getLogger("biocybe.inflammation")
 
@@ -446,6 +450,67 @@ class InflammationEngine:
         self._emit(events)
         return incident
 
+    def ingest_nano(self, signals: list[DangerSignal]) -> int:
+        """Persister le cycle avant son accusé, y compris au-delà du suivi intermédiaire."""
+        if any(not s.observe_only or not s.source.startswith("nano.") for s in signals):
+            raise ValueError("Lot réservé aux observations Nano")
+        store = self._store
+        if store is None:
+            for signal in signals:
+                self.ingest(signal)
+            return 0
+        callbacks: list[tuple[Incident, str]] = []
+        dirty: dict[str, Incident] = {}
+        counts: dict[str, int] = {}
+        lines = bytearray()
+        below = 0
+
+        def capture(incident: Incident, transition: str) -> None:
+            key = incident.incident_id
+            dirty.pop(key, None)
+            counts[key] = 0
+            if len(lines) <= JOURNAL_LIMIT:
+                lines.extend(store.serialize(incident, transition))
+
+        with self._lock:
+            for signal in signals:
+                events: list[tuple[Incident, str]] = []
+                current = self._ingest_locked(signal, events, capture)
+                if current is None:
+                    below += 1
+                    continue
+                key = current.incident_id
+                dirty[key] = current
+                counts[key] = counts.get(key, 0) + 1
+                for item, transition in events:
+                    if transition != TRANSITION_UPDATED:
+                        capture(item, transition)
+                        # Les abonnés doivent voir l'état au moment de la transition.
+                        callbacks.append((copy.deepcopy(item), transition))
+                    elif self.config.record_updates:
+                        capture(item, transition)
+                if counts[key] >= min(store.max_signals, self.config.max_signals_per_incident):
+                    capture(current, TRANSITION_UPDATED)
+            for item in list(dirty.values()):
+                capture(item, TRANSITION_UPDATED)
+            store.commit_nano(bytes(lines))
+        self._emit(callbacks, persisted=True)
+        return below
+
+    def journal_status(self) -> dict[str, int]:
+        if not self._store:
+            return {"journal_enabled": 0}
+        log = self._store.log
+        return {
+            "journal_enabled": 1,
+            "journal_batches": log.commits,
+            "journal_failures": log.failures,
+            "journal_replays": log.recovered,
+            "journal_dropped": log.discarded,
+            "journal_degraded": int(log.degraded),
+            "journal_buffered_bytes": log.buffered,
+        }
+
     def renew_observations(self, entities: Iterable[str], *, seconds: float) -> None:
         """Maintient une alerte passive constatée à chaque cycle, sans gonfler le score."""
         with self._lock:
@@ -528,7 +593,10 @@ class InflammationEngine:
     # ---- cœur (sous verrou) ----------------------------------------------
 
     def _ingest_locked(
-        self, signal: DangerSignal, events: list[tuple[Incident, str]]
+        self,
+        signal: DangerSignal,
+        events: list[tuple[Incident, str]],
+        capture: Callable[[Incident, str], None] | None = None,
     ) -> Incident | None:
         cfg = self.config
         now = signal.timestamp if signal.timestamp is not None else self._clock()
@@ -578,7 +646,7 @@ class InflammationEngine:
         correlation = "entity"
         incident: Incident | None = None
         if linked_ids:
-            incident = self._merge([self._open[i] for i in linked_ids], now)
+            incident = self._merge([self._open[i] for i in linked_ids], now, capture)
         elif not signal.entities and cfg.temporal_correlation and self._open:
             # Signal sans entité (anomalie hôte) : on le rattache à l'incident
             # actif le plus récent du même hôte — corrélation temporelle,
@@ -753,7 +821,12 @@ class InflammationEngine:
             incident.entities.add(ent)
             self._entity_index[ent] = incident.incident_id
 
-    def _merge(self, incidents: list[Incident], now: float) -> Incident:
+    def _merge(
+        self,
+        incidents: list[Incident],
+        now: float,
+        capture: Callable[[Incident, str], None] | None = None,
+    ) -> Incident:
         """Fusionne des incidents qu'un signal relie (garde le plus ancien)."""
         incidents = sorted(incidents, key=lambda i: i.opened_at)
         keep = incidents[0]
@@ -779,7 +852,7 @@ class InflammationEngine:
             for ent in keep.entities:
                 if not ent.startswith(HOST_PREFIX):
                     self._entity_index[ent] = keep.incident_id
-            self._persist(other, "merged")
+            (capture or self._persist)(other, "merged")
         if len(keep.signals) > self.config.max_signals_per_incident:
             del keep.signals[: len(keep.signals) - self.config.max_signals_per_incident]
         return keep
@@ -851,7 +924,7 @@ class InflammationEngine:
         except Exception as exc:  # stockage = best effort, jamais bloquant
             logger.error("inflammation: persistance incident a échoué : %s", exc)
 
-    def _emit(self, events: Iterable[tuple[Incident, str]]) -> None:
+    def _emit(self, events: Iterable[tuple[Incident, str]], *, persisted: bool = False) -> None:
         for incident, transition in events:
             if transition == TRANSITION_UPDATED:
                 self._persist(incident, transition)
@@ -866,7 +939,8 @@ class InflammationEngine:
                 incident.signals_total,
                 ",".join(incident.kinds),
             )
-            self._persist(incident, transition)
+            if not persisted:
+                self._persist(incident, transition)
             for cb in list(self._callbacks):
                 try:
                     cb(incident, transition)
@@ -894,7 +968,16 @@ class IncidentStore:
         self.max_signals = max_signals
         self._lock = threading.Lock()
 
-    def append(self, incident: Incident, transition: str) -> None:
+        self.log = DurableLog(self.path)
+
+    def commit_nano(self, data: bytes) -> None:
+        with self._lock:
+            try:
+                self.log.commit(data)
+            except (OSError, ValueError, TypeError, RecursionError) as exc:
+                logger.error("Lot Nano en attente (%s)", type(exc).__name__)
+
+    def serialize(self, incident: Incident, transition: str) -> bytes:
         line = json.dumps(
             {
                 "ts": time.time(),
@@ -904,10 +987,16 @@ class IncidentStore:
             ensure_ascii=False,
             default=str,
         )
+        return (line + "\n").encode("utf-8")
+
+    def append(self, incident: Incident, transition: str) -> None:
+        data = self.serialize(incident, transition)
         with self._lock:
+            # Aucun autre producteur ne doit dépasser une écriture inachevée.
+            self.log.commit()
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            with self.path.open("ab") as f:
+                f.write(data)
 
     def load_latest(self) -> dict[str, dict[str, Any]]:
         """Retourne ``{incident_id: dernier snapshot}`` (ordre d'ouverture)."""

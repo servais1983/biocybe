@@ -82,12 +82,13 @@ href="{{url_for('investigations',node=c.node,incident=c.incident,state=data.filt
 {% if not d.peers and not d.sequences %}<p class="line">Aucun rapprochement parmi les faits reçus.</p>{% endif %}
 {% if d.activity_conflicts %}<p class="warn">Versions contradictoires exclues des rapprochements · {{d.activity_conflicts|join(' · ')}}</p>{% endif %}
 {% if d.activity_ambiguous %}<p class="warn">Attribution ambiguë ou références partielles · {{d.activity_ambiguous}} connexion(s) sans attribution.</p>{% endif %}
+{% if d.activity_orphans %}<p class="warn">Processus sans référence cohérente au fichier · {{d.activity_orphans}}</p>{% endif %}
 {% if d.activity_incomplete %}<p class="warn">Connexions avec des liens incomplets ou incohérents · {{d.activity_incomplete}}. Vérifier le journal local.</p>{% endif %}
 {% if d.activity_outside_window %}<p class="muted">Liens hors de la fenêtre de cinq minutes · {{d.activity_outside_window}}</p>{% endif %}
 {% if d.truncated %}<p class="warn">Analyse partielle, limite de résultats atteinte.</p>{% endif %}
 {% if d.signals %}<details class="line"><summary>Chronologie des signaux</summary>
 {% for s in d.signals %}<div class="line"><time>{{stamp(s.occurred_ms/1000)}}</time> · {{kinds[s.kind]}} · <small>{{s.signal_id}}</small>
-{% if s.kind == 'behavior_surge' %}<p>{{metrics[s.context.metric]}} · {{s.context.value}} · médiane {{s.context.median}} · seuil {{s.context.threshold}} · {{s.context.samples}} mesures{% if s.context.joint %} · hausse conjointe{% endif %}</p>{% endif %}
+{% if s.kind == 'behavior_surge' and s.context.metric %}<p>{{metrics[s.context.metric]}} · {{s.context.value}} · médiane {{s.context.median}} · seuil {{s.context.threshold}} · {{s.context.samples}} mesures{% if s.context.joint %} · hausse conjointe{% endif %}</p>{% endif %}
 {% if s.context.parent %}<small>Signal associé par le capteur · {{s.context.parent}}</small>{% endif %}
 </div>{% endfor %}</details>{% endif %}
 </section>

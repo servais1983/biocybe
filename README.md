@@ -8,9 +8,15 @@ Ses capteurs relient les changements de fichiers aux processus et connexions
 observés. Les analystes peuvent vérifier ces liens, signer un dossier DFIR
 et contrôler la restauration d’un fichier depuis une copie approuvée.
 
-Version 0.3.0rc6 · Licence MIT · Python 3.10 à 3.13 · Linux / Windows / macOS
+Version 0.3.0rc7 · Licence MIT · Python 3.10 à 3.13 · Linux / Windows / macOS
 
 ---
+
+## Vérifier la journalisation de la RC7
+
+La [recette RC7](docs/RECETTE_RC7.md) contrôle 32 changements par lot,
+le rejeu après interruption et les rapprochements entre postes. Elle décrit
+les limites de stockage et les métriques de visibilité.
 
 ## Essayer la version candidate
 
