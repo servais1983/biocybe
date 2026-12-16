@@ -159,6 +159,9 @@ class DaemonMetricsServer:
                             "events_requested",
                             "events_active",
                             "event_scans",
+                            "event_failures",
+                            "event_overflows",
+                            "event_recoveries",
                             "trace_errors",
                         ):
                             gauge = GaugeMetricFamily(

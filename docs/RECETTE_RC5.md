@@ -1,5 +1,7 @@
 # BioCybe 0.3.0rc5 · Mesurer les changements brefs
 
+Cette page décrit le protocole d’origine. La [RC6](RECETTE_RC6.md) ajoute la reprise automatique des notifications et les mesures de ressources.
+
 ## Comparaison reproductible
 
 Installer le [module natif](NANOCELLS.md) dans un environnement dédié, puis

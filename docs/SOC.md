@@ -1,4 +1,4 @@
-# Enquêtes SOC et collecte redondante · 0.3.0rc5
+# Enquêtes SOC et collecte redondante · 0.3.0rc6
 
 Le poste peut envoyer les mêmes transitions à deux serveurs HTTPS. Chacun a
 sa propre base et son propre jeton par poste. Le principal enregistre les

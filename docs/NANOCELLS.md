@@ -4,6 +4,8 @@ Les nanocellules sont facultatives. Le pilote compare des fichiers et des versio
 Python à un profil signé. Une altération peut ouvrir une enquête sans déclencher
 la réponse NK. Le contrôle fonctionne hors ligne avec le profil déjà distribué.
 
+La [recette RC6](RECETTE_RC6.md) couvre la consommation des capteurs et
+la reprise automatique après une perte de notifications.
 La [recette RC5](RECETTE_RC5.md) explique comment activer le réveil sur
 notification et contrôler la continuité des mesures pendant un essai.
 
@@ -17,7 +19,7 @@ résultat des tests et la provenance de l’archive. Extraire les deux paquets
 lancer les commandes suivantes.
 
 ```bash
-python -m pip install ./biocybe-0.3.0rc5-py3-none-any.whl
+python -m pip install ./biocybe-0.3.0rc6-py3-none-any.whl
 python -m pip install --no-index --find-links . biocybe-nanocells
 biocybe nano self-test --cycles 100 --html mon-exercice.html
 ```

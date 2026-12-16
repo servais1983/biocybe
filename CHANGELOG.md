@@ -5,6 +5,12 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Pilote 0.3.0rc6
+
+- Sous Linux, les dossiers d’un profil Nano partagent une file inotify lue par le fil de collecte existant.
+- Reprise automatique des abonnements et supervision des interruptions, débordements signalés et reprises.
+- [Mesure des ressources](docs/RECETTE_RC6.md) avec deux processus isolés et les mêmes scénarios pour les deux capteurs.
+
 ### Pilote 0.3.0rc5
 
 - Réveil facultatif sur notification de fichier et maintien du contrôle périodique. Les compteurs de supervision distinguent un abonnement demandé et un abonnement actif.

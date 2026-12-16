@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import math
 import os
@@ -121,6 +122,8 @@ class NanoService:
         self._trace: CycleLog | None = None
         self._wake = threading.Event()
         self._watch: Changes | None = None
+        self._retry_at = 0.0
+        self._backoff = 1.0
         self.rust = native()
         self.engine = engine
         self.memory = memory
@@ -140,6 +143,9 @@ class NanoService:
             events_requested=int(self.file_events),
             events_active=0,
             event_scans=0,
+            event_failures=0,
+            event_overflows=0,
+            event_recoveries=0,
             trace_errors=0,
         )
 
@@ -186,21 +192,37 @@ class NanoService:
                 self._stats["errors"] += 1
                 logger.exception("Arrêt incomplet des notifications Nano")
 
+    def _watch_failed(self, exc: Exception) -> None:
+        self._stats["errors"] += 1
+        self._stats["event_failures"] += 1
+        if isinstance(exc, OSError) and exc.errno == getattr(errno, "ENOBUFS", -1):
+            self._stats["event_overflows"] += 1
+        self._stop_watch()
+        self._retry_at = time.monotonic() + self._backoff
+        logger.warning(
+            "Notifications interrompues (%s), contrôle périodique maintenu, nouvel essai dans %g s",
+            type(exc).__name__,
+            self._backoff,
+        )
+        self._backoff = min(60.0, self._backoff * 2)
+
+    def _subscribe(self) -> None:
+        try:
+            self._watch = Changes([item["path"] for item in self.profile["files"]], self._wake)
+            self._watch.start()
+            if not self._watch.healthy():
+                raise RuntimeError("Observateur inactif")
+        except Exception as exc:
+            self._watch_failed(exc)
+            return
+        if self._retry_at:
+            self._stats["event_recoveries"] += 1
+        self._retry_at = 0.0
+        self._backoff = 1.0
+        self._stats["events_active"] = 1
+
     def _loop(self) -> None:
         try:
-            if self.file_events:
-                try:
-                    self._watch = Changes(
-                        [item["path"] for item in self.profile["files"]], self._wake
-                    )
-                    self._watch.start()
-                    self._stats["events_active"] = 1
-                except Exception:
-                    self._stats["errors"] += 1
-                    self._stop_watch()
-                    logger.exception(
-                        "Notifications Nano indisponibles, collecte périodique maintenue"
-                    )
             self._collect()
         finally:
             self._stop_watch()
@@ -211,6 +233,8 @@ class NanoService:
         while not self._stop.is_set():
             cycle_start = time.monotonic()
             self._wake.clear()
+            if self.file_events and not self._watch and cycle_start >= self._retry_at:
+                self._subscribe()
             before = (self._stats["errors"], self._stats["limited"])
             emitted = []
             try:
@@ -220,13 +244,10 @@ class NanoService:
                 logger.exception("Échec du cycle des nanocellules")
             if self._watch:
                 try:
-                    active = self._watch.healthy()
-                except Exception:
-                    active = False
-                if not active:
-                    self._stats["errors"] += 1
-                    self._stop_watch()
-                    logger.warning("Notifications interrompues, collecte périodique maintenue")
+                    if not self._watch.healthy():
+                        raise RuntimeError("Abonnement interrompu")
+                except Exception as exc:
+                    self._watch_failed(exc)
             if self._trace:
                 healthy = before == (self._stats["errors"], self._stats["limited"]) and (
                     not self.file_events or self._watch is not None
@@ -244,7 +265,20 @@ class NanoService:
                     self._trace = None
             if self._stop.is_set():
                 break
-            if self._wake.wait(self.interval) and not self._stop.is_set():
+            if not self._watch:
+                delay = float(self.interval)
+                if self.file_events:
+                    delay = min(delay, max(0.0, self._retry_at - time.monotonic()))
+                self._stop.wait(delay)
+                continue
+            try:
+                changed = self._watch.wait(self.interval)
+            except Exception as exc:
+                self._watch_failed(exc)
+                # Respecter la même cadence maximale en cas de perte juste après un cycle.
+                self._stop.wait(max(0.0, cycle_start + 0.1 - time.monotonic()))
+                continue
+            if changed and not self._stop.is_set():
                 # Un seul producteur et au plus dix réveils par seconde, même en rafale.
                 if not self._stop.wait(max(0.01, cycle_start + 0.1 - time.monotonic())):
                     self._stats["event_scans"] += 1
