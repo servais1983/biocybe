@@ -279,8 +279,9 @@ jobs:
           ' sbom-spdx.json
           jq -e '
             [.packages[].name] as $names
-            | (["tini","libmagic","python-3.15-base","sqlite-libs"] - $names) == []
-              and any($names[]; test("^glibc(-[0-9]+[.][0-9]+)?$"))
+            | (["tini","libmagic","musl","sqlite-libs"] - $names) == []
+              and any($names[]; ascii_downcase == "python")
+              and all($names[]; test("^(glibc|gcompat)(-|$)") | not)
           ' sbom-spdx.json
 
       # Les deux rapports complets sont archivés avant de vérifier le seuil de gravité.
