@@ -1,25 +1,19 @@
 # syntax=docker/dockerfile:1
 # BioCybe — Linux x86_64. Utiliser BIOCYBE_EXTRAS=web pour le profil API.
 # Le constructeur et l'image finale partagent exactement le même ABI Python.
-ARG PYTHON_VERSION=3.15
-FROM cgr.dev/chainguard/wolfi-base@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b AS base
-ARG PYTHON_VERSION
+# Base Python officielle épinglée. Alpine utilise musl, pas la glibc Wolfi.
+FROM python:3.15.3-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b AS base
 USER root
 
-# La base épinglée garde parfois la révision r33 après un simple upgrade.
-# Imposer le plancher des correctifs Wolfi au chargeur et aux trois paquets
-# livrés ensemble. Le contrôle Grype des deux images reste obligatoire.
 RUN apk --no-cache upgrade && \
-    apk add --no-cache --upgrade "glibc-2.44>=2.44-r34" "ld-linux-2.44>=2.44-r34" \
-        "glibc-2.44-locale-posix>=2.44-r34" "libcrypt1-2.44>=2.44-r34" && \
-    apk add --no-cache "python-${PYTHON_VERSION}" ca-certificates-bundle tini libmagic libstdc++ libgomp
+    apk add --no-cache ca-certificates tini libmagic libstdc++ libgomp
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 # CVE-2026-19552. Rétroportage CPython limité à cette image, à retirer dès
-# l'intégration dans Wolfi. https://github.com/python/cpython/commit/8dde46eaa6baf5f027a7234845b20d50b509624e
-RUN python${PYTHON_VERSION} - <<'PY'
+# l'intégration dans l'image Python officielle. https://github.com/python/cpython/commit/8dde46eaa6baf5f027a7234845b20d50b509624e
+RUN python - <<'PY'
 import inspect
 import py_compile
 import ssl
@@ -39,7 +33,7 @@ if guard not in method:
         raise SystemExit("Vérifier le correctif TLS de la nouvelle version de Python")
     fixed = method.replace(target, guard + " " + target)
     source.write_text(original.replace(method, fixed), encoding="utf-8")
-    # Wolfi distribue un cache pyc dont Python ne revérifie pas la source.
+    # Régénérer explicitement le cache de la source corrigée.
     py_compile.compile(str(source), doraise=True,
                        invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
     print("CVE-2026-19552 : correctif CPython appliqué")
@@ -49,13 +43,13 @@ PY
 FROM base AS builder
 ARG BIOCYBE_EXTRAS=""
 RUN apk add --no-cache build-base linux-headers libmagic-dev libffi-dev \
-    "python-${PYTHON_VERSION}-dev" "py${PYTHON_VERSION}-pip"
+    openssl-dev cargo cmake
 WORKDIR /build
 COPY pyproject.toml README.md LICENSE ./
 COPY src/ ./src/
-RUN python${PYTHON_VERSION} -m venv --without-pip /opt/biocybe && \
-    python${PYTHON_VERSION} -m pip --python /opt/biocybe install --no-cache-dir ".${BIOCYBE_EXTRAS:+[${BIOCYBE_EXTRAS}]}" && \
-    python${PYTHON_VERSION} -m pip --python /opt/biocybe check && \
+RUN python -m venv --without-pip /opt/biocybe && \
+    python -m pip --python /opt/biocybe install --no-cache-dir ".${BIOCYBE_EXTRAS:+[${BIOCYBE_EXTRAS}]}" && \
+    python -m pip --python /opt/biocybe check && \
     /opt/biocybe/bin/biocybe --help > /dev/null && \
     /opt/biocybe/bin/biocybe scan --help > /dev/null
 
@@ -80,7 +74,9 @@ ENV PATH="/opt/biocybe/bin:$PATH" \
     VIRTUAL_ENV="/opt/biocybe" \
     HOME="/home/biocybe"
 
-RUN addgroup -g 10001 biocybe && \
+RUN /usr/local/bin/python -m pip uninstall -y pip && \
+    /usr/local/bin/python -c 'import importlib.util; assert importlib.util.find_spec("pip") is None' && \
+    addgroup -g 10001 biocybe && \
     adduser -D -u 10001 -G biocybe -h /home/biocybe biocybe && \
     mkdir -p /home/biocybe/db/signatures/yara /home/biocybe/quarantine /home/biocybe/logs && \
     chown -R 10001:10001 /home/biocybe
