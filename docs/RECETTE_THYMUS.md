@@ -59,3 +59,14 @@ La note vaut `50 × max(0, 1 − taux_FP / 0,05) + 30 × précision + 10 × fra�
 ## Vérifier les reçus
 
 La commande `status` contrôle la chaîne Ed25519, ses séquences et les empreintes des états SQLite. Archiver les exports par lots de 500 hors poste. Pour vérifier un redémarrage, épingler dans `anchor` le dernier reçu exporté et contrôlé (un objet unique). Sans témoin externe, la troncature d’un suffixe entier avant redémarrage peut passer inaperçue. Conserver les secrets de service et les fichiers SQLite à l’écart des chemins surveillés. Pour désactiver le pilote, remettre `enabled` à faux, renouveler le scellé et redémarrer sans supprimer les reçus.
+
+## Produire une fenêtre à partir de traces réelles
+
+Préparer un fichier JSON avec les champs `end` (fin UTC en secondes), `baseline` (empreinte de la référence approuvée), `training` (liste des postes de réglage), `rule` et `sessions`. Pour chaque identifiant de poste, indiquer dans `sessions` les chemins `truth`, `cycles` et `journal` de la recette Nano ainsi que l’empreinte `profile` attendue. Les fenêtres doivent tenir dans les 24 heures précédant `end`.
+
+```bash
+biocybe -c pilot.yaml defense prepare-window spec.json --out jour.json
+biocybe defense sign window jour.json --private lab/private.key --out validation.json
+```
+
+La commande vérifie la couverture de tous les signaux en réutilisant l’évaluateur Nano avec un écart maximal de 1 500 ms. Elle attribue uniquement les correspondances exactes au détecteur examiné. Une trace dupliquée ou un poste de réglage est refusé. Relire le corpus et les résultats avant de signer.

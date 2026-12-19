@@ -43,7 +43,14 @@ class Defense:
     def stop(self):
         self.done.set()
         if self.thread.ident is not None:
+            try:
+                self.queue.put_nowait(("stop", None))
+            except queue.Full:
+                pass
             self.thread.join(timeout=5)
+            if self.thread.is_alive():
+                self.stats["defense_errors"] += 1
+                logger.warning("Traitements de défense encore en attente")
 
     def submit(self, kind, value):
         try:
@@ -66,7 +73,7 @@ class Defense:
                     sig.details["state"],
                 )
                 self.submit("file", (key, sig.signal_id, sig.details.get("memory")))
-                if self.damage:
+                if self.damage and sig.details.get("path") in self.damage.files:
                     path = sig.details["path"]
                     self.submit("move", (path, path, sig.signal_id))
 
@@ -128,10 +135,12 @@ class Defense:
                     deadline = time.monotonic() + 1
                     self.tick()
                 try:
-                    kind, value = self.queue.get(timeout=0.25)
+                    kind, value = self.queue.get(timeout=max(0.01, deadline - time.monotonic()))
                 except queue.Empty:
                     continue
                 try:
+                    if kind == "stop":
+                        continue
                     self.handle(kind, value)
                     self.stats["defense_processed"] += 1
                 finally:

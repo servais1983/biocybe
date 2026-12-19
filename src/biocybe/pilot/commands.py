@@ -28,6 +28,9 @@ def register(parsers: Any) -> None:
     sign.add_argument("body", type=Path)
     sign.add_argument("--private", type=Path, required=True)
     sign.add_argument("--out", type=Path, required=True)
+    sample = defense.add_parser("prepare-window")
+    sample.add_argument("spec", type=Path)
+    sample.add_argument("--out", type=Path, required=True)
     defense.add_parser("status")
     for action in ("attest", "approve", "publish"):
         p = defense.add_parser(action)
@@ -434,6 +437,14 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
                         site_policy, body, args.private, int(time.time()), fleet
                     )
             save_new(args.out, encode(item))
+            return {"ok": True, "file": str(args.out)}
+        if action == "prepare-window":
+            from ..inflammation.thymus import prepare_window
+            from .decisions import Policy
+
+            site_policy = Policy(settings["issuer"], read(settings["policy"]))
+            result = prepare_window(site_policy, read(args.spec))
+            save_new(args.out, encode(result))
             return {"ok": True, "file": str(args.out)}
         ledger = open_ledger(settings)
         if action == "export":

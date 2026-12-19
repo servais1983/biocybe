@@ -21,6 +21,8 @@ def evaluate(
     truth: Path,
     *,
     kind: str | None = None,
+    detector: dict | None = None,
+    period: tuple[int, int] | None = None,
     min_precision: float | None = None,
     min_recall: float | None = None,
     max_delay_ms: int | None = None,
@@ -35,6 +37,14 @@ def evaluate(
         max_delay_ms is not None and max_delay_ms < 0
     ):
         raise ValueError("Objectif de performance invalide")
+    expected = None
+    if detector is not None:
+        from ..inflammation.thymus import match_key, rule_id
+
+        rule_id(detector)
+        expected = match_key(detector)
+        if cycles is None:
+            raise ValueError("Évaluation d'un détecteur sans couverture")
     raw = read_regular(truth.absolute(), 4 * 1024 * 1024)
     rows = json.loads(raw)
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
@@ -52,6 +62,8 @@ def evaluate(
             or label(row["id"]) in ids
         ):
             raise ValueError("Fenêtres invalides, superposées ou en double")
+        if period and not period[0] <= row["start_ms"] < row["end_ms"] <= period[1]:
+            raise ValueError("Essai hors période")
         ids.add(row["id"])
         last = row["end_ms"]
     if {r["positive"] for r in rows} != {True, False}:
@@ -82,6 +94,16 @@ def evaluate(
                     continue
                 signals[sid] = s["kind"]
                 seen[sid] = fingerprint
+                # La couverture porte sur toutes les émissions de ce type.
+                # Seule la règle examinée reçoit le crédit de la détection.
+                if expected is not None:
+                    facts = s.get("details", {})
+                    if (
+                        facts.get("observed_sha256"),
+                        s["source"].removeprefix("nano."),
+                        facts.get("state"),
+                    ) != expected:
+                        continue
                 times.append(int(s["timestamp"] * 1000))
     if len(hosts) > 1:
         raise ValueError("Séparer les journaux de chaque hôte")

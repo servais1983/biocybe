@@ -8,7 +8,23 @@ Ses capteurs relient les changements de fichiers aux processus et connexions
 observés. Les analystes peuvent vérifier ces liens, signer un dossier DFIR
 et contrôler la restauration d’un fichier depuis une copie approuvée.
 
-Version 0.3.0rc7 · Licence MIT · Python 3.10 à 3.13 · Linux / Windows / macOS
+Version 0.4.0.dev0 · Licence MIT · Python 3.10 à 3.13 · Linux / Windows / macOS
+
+## Pilote v0.4
+
+Trois extensions facultatives sont disponibles sous `nanocells.defense`.
+Elles restent désactivées à l'installation et n'exécutent aucune remédiation.
+
+1. [Sélection négative](docs/RECETTE_THYMUS.md) — évaluer une règle sur des journées
+   indépendantes, maintenir les candidats bruyants en observation et tracer les décisions.
+2. [Dommages](docs/RECETTE_DOMMAGES.md) — relier les mesures aux fichiers et aux
+   instances de processus prouvées. Les alertes restent locales ou suivent les canaux configurés.
+3. [Vaccination du parc](docs/RECETTE_VACCINATION.md) — charger des règles
+   déclaratives vérifiées avant le premier cycle et contrôler les retraits.
+
+La préparation du corpus, les clés d'approbation et le transport des instantanés
+signés restent sous la responsabilité du parc. Les tests de laboratoire ne
+qualifient pas un déploiement en production.
 
 ---
 

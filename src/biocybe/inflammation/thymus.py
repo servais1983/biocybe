@@ -265,3 +265,45 @@ class Thymus:
                 if mode == "active":
                     active.append(self.rules[rid]["id"])
         return active
+
+
+def prepare_window(policy, spec):
+    """Rejouer les fenêtres labellisées RC7 avant la signature du laboratoire."""
+    from pathlib import Path
+
+    from ..nanocells.evaluation import evaluate as replay
+
+    fields(spec, "end baseline training rule sessions")
+    rid = rule_id(spec["rule"])
+    end = integer(spec["end"], DAY)
+    baseline = fingerprint(spec["baseline"])
+    training = list(map(token, spec["training"]))
+    require(training and 1 <= len(spec["sessions"]) <= 256)
+    hosts = {}
+    manifests = {}
+    observed = set()
+    for node, paths in spec["sessions"].items():
+        fields(paths, "cycles truth journal profile")
+        require(token(node) not in training)
+        result = replay(
+            Path(paths["journal"]),
+            Path(paths["truth"]),
+            cycles=Path(paths["cycles"]),
+            max_gap_ms=1500,
+            detector=spec["rule"],
+            period=((end - DAY) * 1000, end * 1000),
+        )
+        coverage = result["coverage"]
+        require(coverage["profile_sha256"] == fingerprint(paths["profile"]))
+        require(coverage["sha256"] not in observed, "Trace déjà utilisée")
+        observed.add(coverage["sha256"])
+        manifests[node] = [coverage["sha256"], result["truth_sha256"], result["journal_sha256"]]
+        codes = {"tp": "T", "fp": "F", "tn": "N", "fn": "M", "unknown": "?"}
+        hosts[node] = "".join(codes[w["result"]] for w in result["windows"])
+    return policy.bound(
+        detector=rid,
+        profile=policy.profile,
+        baseline=baseline,
+        training=training,
+        window=dict(start=end - DAY, end=end, corpus=digest(encode(manifests)), hosts=hosts),
+    )

@@ -5,6 +5,13 @@ versioning [SemVer](https://semver.org/lang/fr/).
 
 ## [Unreleased]
 
+### Pilote 0.4.0.dev0
+
+- [Thymus](docs/RECETTE_THYMUS.md) avec deux fenêtres indépendantes, observation silencieuse et décisions Ed25519 réversibles.
+- [Dommages](docs/RECETTE_DOMMAGES.md) avec attribution prudente, simulations NK et pièces signées dans le dossier DFIR.
+- [Vaccination](docs/RECETTE_VACCINATION.md) avec deux approbations, catalogue local, preuve d’origine et retraits persistants.
+- Extensions facultatives sous `nanocells.defense`. Leur activation ne modifie pas le capteur Rust ni la quarantaine existante.
+
 ### Pilote 0.3.0rc7
 
 - Le journal regroupe les mises à jour Nano et reprend les lots interrompus sans renvoyer les notifications.
