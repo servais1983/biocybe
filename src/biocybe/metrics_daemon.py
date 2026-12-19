@@ -149,6 +149,8 @@ class DaemonMetricsServer:
                     if isinstance(nano, dict):
                         for key in (
                             "defense_partial",
+                            "defense_rules",
+                            "defense_stale",
                             "defense_queue",
                             "defense_errors",
                             "defense_lost",

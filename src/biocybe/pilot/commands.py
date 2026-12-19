@@ -22,11 +22,26 @@ def register(parsers: Any) -> None:
 
     defense = actions("defense", "Politiques et décisions signées")
     sign = defense.add_parser("sign")
-    sign.add_argument("domain", choices=("policy", "window", "review", "observations"))
+    sign.add_argument(
+        "domain", choices=("policy", "window", "review", "observations", "quality", "withdraw")
+    )
     sign.add_argument("body", type=Path)
     sign.add_argument("--private", type=Path, required=True)
     sign.add_argument("--out", type=Path, required=True)
     defense.add_parser("status")
+    for action in ("attest", "approve", "publish"):
+        p = defense.add_parser(action)
+        p.add_argument("body", type=Path)
+        p.add_argument("--private", type=Path, required=True)
+        p.add_argument("--out", type=Path, required=True)
+        if action == "approve":
+            p.add_argument("--role", choices=("analyst", "lead"), required=True)
+        else:
+            p.add_argument("--registry", type=Path, required=True)
+        if action == "attest":
+            p.add_argument("--origin", required=True)
+            for name in ("directory", "public", "journal", "events"):
+                p.add_argument("--" + name, type=Path, required=True)
     review = defense.add_parser("review")
     review.add_argument("request", type=Path)
     export = defense.add_parser("export")
@@ -389,6 +404,37 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
             save_new(args.out, encode(signed(args.private, DOMAIN + args.domain, read(args.body))))
             return {"ok": True, "file": str(args.out)}
         settings = (_load_config(args.config) or {})["nanocells"]["defense"]
+        if action in ("attest", "approve", "publish"):
+            import time
+
+            from . import vaccination
+            from .decisions import Policy
+            from .tenants import Directory
+
+            site_policy = Policy(settings["issuer"], read(settings["policy"]))
+            body = read(args.body)
+            if action == "approve":
+                item = vaccination.approve(site_policy, body, args.role, args.private)
+            else:
+                fleet = Directory(args.registry).open(site_policy.scope["tenant"], readonly=True)
+                if action == "attest":
+                    item = vaccination.attest(
+                        site_policy,
+                        args.origin,
+                        body,
+                        args.directory,
+                        args.public,
+                        args.journal,
+                        args.events,
+                        args.private,
+                        fleet=fleet,
+                    )
+                else:
+                    item = vaccination.publish(
+                        site_policy, body, args.private, int(time.time()), fleet
+                    )
+            save_new(args.out, encode(item))
+            return {"ok": True, "file": str(args.out)}
         ledger = open_ledger(settings)
         if action == "export":
             receipts = ledger.export(args.after)

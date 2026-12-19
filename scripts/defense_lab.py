@@ -23,6 +23,7 @@ class Lab:
         vaccination=None,
         node="A",
         keys=None,
+        signer=None,
     ):
         root.mkdir(parents=True, exist_ok=True)
         self.root = root
@@ -41,7 +42,7 @@ class Lab:
             damage=damage or {},
             vaccination=vaccination or {},
         )
-        envelope = self.sign("issuer", "policy", self.body)
+        envelope = signed((signer or root) / "issuer/private.key", DOMAIN + "policy", self.body)
         self.policy = Policy(self.keys["issuer"], envelope)
         self.config = dict(
             enabled=True,

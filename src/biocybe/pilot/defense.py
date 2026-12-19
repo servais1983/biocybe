@@ -25,6 +25,12 @@ class Defense:
             from ..inflammation.damage_sources import Sources
 
             self.damage = Sources(self.log, self.alert, policy.body["damage"])
+        self.vaccines = None
+        if policy.body["vaccination"]:
+            from ..nanocells.vaccines import Vaccines
+
+            self.vaccines = Vaccines(self.log)
+            self.vaccines.refresh(force=True)
         self.notify = None
         self.queue = queue.Queue(maxsize=256)
         self.done = threading.Event()
@@ -85,12 +91,25 @@ class Defense:
         if kind == "move" and self.damage:
             self.damage.change(*value, time.monotonic())
         if kind == "file":
-            key, sid, _memory = value
+            key, sid, memory = value
+            if self.vaccines:
+                found = self.vaccines.observe(key, sid, memory)
+                if found:
+                    self.alert(
+                        "Conflit de verdict"
+                        if found["kind"] == "vaccine.conflict"
+                        else "Règle de parc",
+                        found,
+                    )
             matches = self.thymus.observe(key, sid)
             if matches:
                 self.alert("Règle validée", dict(signal=sid, rules=matches))
 
     def tick(self):
+        if self.vaccines:
+            self.vaccines.refresh()
+            self.stats["defense_rules"] = len(self.vaccines.index)
+            self.stats["defense_stale"] = int(self.vaccines.error is not None)
         if self.damage:
             self.damage.tick(time.monotonic())
             self.stats["defense_partial"] = int(

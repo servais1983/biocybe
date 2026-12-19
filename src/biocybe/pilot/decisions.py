@@ -78,6 +78,7 @@ class Policy:
         body = verify(fingerprint(issuer), "policy", envelope)
         fields(body, "tenant cohort node profile keys thymus damage vaccination")
         self.scope = {k: token(body[k]) for k in ("tenant", "cohort", "node")}
+        self.issuer = issuer
         self.profile = fingerprint(body["profile"])
         self.hash = digest(encode(body))
         self.keys = fields(body["keys"], "service analyst lead lab withdrawal audit")
