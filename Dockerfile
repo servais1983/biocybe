@@ -6,10 +6,12 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae
 ARG PYTHON_VERSION
 USER root
 
-# L'index de base est épinglé. Afficher les révisions proposées par le dépôt
-# pour distinguer un paquet absent d'une ancienne couche réutilisée.
+# La base épinglée garde parfois la révision r33 après un simple upgrade.
+# Imposer le plancher des correctifs Wolfi au chargeur et aux trois paquets
+# livrés ensemble. Le contrôle Grype des deux images reste obligatoire.
 RUN apk --no-cache upgrade && \
-    apk --no-cache policy glibc-2.44 && \
+    apk add --no-cache --upgrade "glibc-2.44>=2.44-r34" "ld-linux-2.44>=2.44-r34" \
+        "glibc-2.44-locale-posix>=2.44-r34" "libcrypt1-2.44>=2.44-r34" && \
     apk add --no-cache "python-${PYTHON_VERSION}" ca-certificates-bundle tini libmagic libstdc++ libgomp
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
