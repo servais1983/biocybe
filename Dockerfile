@@ -42,7 +42,7 @@ PY
 # ---- Construction. Le venv livré ne contient ni pip ni les outils de compilation. ----
 FROM base AS builder
 ARG BIOCYBE_EXTRAS=""
-RUN apk add --no-cache build-base linux-headers libmagic-dev libffi-dev \
+RUN apk add --no-cache build-base linux-headers libffi-dev \
     openssl-dev cargo cmake
 WORKDIR /build
 COPY pyproject.toml README.md LICENSE ./
