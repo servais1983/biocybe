@@ -302,3 +302,30 @@ def test_compose_new_session_without_overwriting(observed):
     (root / "cycles.incidents").write_bytes(b"old")
     assert main([*args[:-1], str(root / "other.yml")]) == 2
     assert not (root / "other.yml").exists()
+
+
+def test_thymus_replay_never_labels_missing_coverage(session, tmp_path):
+    from scripts.defense_lab import GOOD, Lab
+
+    from biocybe.inflammation.thymus import prepare_window
+
+    journal, truth, trace = session
+    lab = Lab(tmp_path / "local")
+    spec = dict(
+        end=86400,
+        baseline="f" * 64,
+        training=["training"],
+        rule=GOOD,
+        sessions={
+            "test": dict(
+                journal=str(journal), truth=str(truth), cycles=str(trace), profile="a" * 64
+            )
+        },
+    )
+    record(trace, [500, 1500, 2500, 3500])
+    assert prepare_window(lab.policy, spec)["window"]["hosts"] == {"test": "NM"}
+    record(trace, [500, 1500])
+    assert prepare_window(lab.policy, spec)["window"]["hosts"] == {"test": "??"}
+    spec["sessions"]["copy"] = spec["sessions"]["test"]
+    with pytest.raises(ValueError, match="déjà utilisée"):
+        prepare_window(lab.policy, spec)

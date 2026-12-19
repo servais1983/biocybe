@@ -20,6 +20,37 @@ def register(parsers: Any) -> None:
     def journal(p: argparse.ArgumentParser) -> None:
         p.add_argument("--journal", type=Path, default=Path("db/incidents/incidents.jsonl"))
 
+    defense = actions("defense", "Politiques et décisions signées")
+    sign = defense.add_parser("sign")
+    sign.add_argument(
+        "domain", choices=("policy", "window", "review", "observations", "quality", "withdraw")
+    )
+    sign.add_argument("body", type=Path)
+    sign.add_argument("--private", type=Path, required=True)
+    sign.add_argument("--out", type=Path, required=True)
+    sample = defense.add_parser("prepare-window")
+    sample.add_argument("spec", type=Path)
+    sample.add_argument("--out", type=Path, required=True)
+    defense.add_parser("status")
+    for action in ("attest", "approve", "publish"):
+        p = defense.add_parser(action)
+        p.add_argument("body", type=Path)
+        p.add_argument("--private", type=Path, required=True)
+        p.add_argument("--out", type=Path, required=True)
+        if action == "approve":
+            p.add_argument("--role", choices=("analyst", "lead"), required=True)
+        else:
+            p.add_argument("--registry", type=Path, required=True)
+        if action == "attest":
+            p.add_argument("--origin", required=True)
+            for name in ("directory", "public", "journal", "events"):
+                p.add_argument("--" + name, type=Path, required=True)
+    review = defense.add_parser("review")
+    review.add_argument("request", type=Path)
+    export = defense.add_parser("export")
+    export.add_argument("--after", type=int, default=0)
+    export.add_argument("--out", type=Path, required=True)
+
     guard = actions("guard", "Sceller et contrôler la référence de récupération")
     guard.add_parser("keygen", help="Nouvelle paire de clés Ed25519").add_argument(
         "directory", type=Path
@@ -78,6 +109,7 @@ def register(parsers: Any) -> None:
             p.add_argument("--events", type=Path, help="Export système JSONL du même hôte")
 
     p = dfir.add_parser("case", help="Constituer et signer le dossier d'un incident")
+    p.add_argument("--receipts", type=Path)
     journal(p)
     p.add_argument("--events", type=Path, help="Export système JSONL du même hôte")
     p.add_argument("incident")
@@ -89,6 +121,9 @@ def register(parsers: Any) -> None:
     source.add_argument("--registry", type=Path)
     p.add_argument("--tenant")
     p = dfir.add_parser("verify", help="Contrôler la signature et les pièces")
+    p.add_argument(
+        "--defense", action="store_true", help="Vérifier les reçus de la politique locale"
+    )
     p.add_argument("--events", type=Path, help="Comparer l'export système au dossier signé")
     p.add_argument("directory", type=Path)
     p.add_argument("--public", type=Path, required=True)
@@ -362,6 +397,65 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
 
 def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
     action = args.pilot_action
+    if args.command == "defense":
+        from ..cli import _load_config
+        from ..inflammation.thymus import Thymus
+        from .decisions import DOMAIN, open_ledger, read
+        from .trust import encode, save_new, signed
+
+        if action == "sign":
+            save_new(args.out, encode(signed(args.private, DOMAIN + args.domain, read(args.body))))
+            return {"ok": True, "file": str(args.out)}
+        settings = (_load_config(args.config) or {})["nanocells"]["defense"]
+        if action in ("attest", "approve", "publish"):
+            import time
+
+            from . import vaccination
+            from .decisions import Policy
+            from .tenants import Directory
+
+            site_policy = Policy(settings["issuer"], read(settings["policy"]))
+            body = read(args.body)
+            if action == "approve":
+                item = vaccination.approve(site_policy, body, args.role, args.private)
+            else:
+                fleet = Directory(args.registry).open(site_policy.scope["tenant"], readonly=True)
+                if action == "attest":
+                    item = vaccination.attest(
+                        site_policy,
+                        args.origin,
+                        body,
+                        args.directory,
+                        args.public,
+                        args.journal,
+                        args.events,
+                        args.private,
+                        fleet=fleet,
+                    )
+                else:
+                    item = vaccination.publish(
+                        site_policy, body, args.private, int(time.time()), fleet
+                    )
+            save_new(args.out, encode(item))
+            return {"ok": True, "file": str(args.out)}
+        if action == "prepare-window":
+            from ..inflammation.thymus import prepare_window
+            from .decisions import Policy
+
+            site_policy = Policy(settings["issuer"], read(settings["policy"]))
+            result = prepare_window(site_policy, read(args.spec))
+            save_new(args.out, encode(result))
+            return {"ok": True, "file": str(args.out)}
+        ledger = open_ledger(settings)
+        if action == "export":
+            receipts = ledger.export(args.after)
+            save_new(args.out, encode(receipts))
+            return {"ok": True, "count": len(receipts)}
+        thymus = Thymus(ledger)
+        if action == "review":
+            return dict(thymus.apply(read(args.request)))
+        return {**ledger.verify(), "policy": ledger.policy.hash, "detectors": thymus.states}
+
     if args.command == "guard":
         from . import guard, trust
 
@@ -415,8 +509,17 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
         if action in ("case", "verify"):
             from . import case
 
+            policy = None
+            if getattr(args, "receipts", None) or getattr(args, "defense", False):
+                from ..cli import _load_config
+                from .decisions import Policy, read
+
+                cfg = (_load_config(args.config) or {})["nanocells"]["defense"]
+                policy = Policy(cfg["issuer"], read(cfg["policy"]))
             if action == "verify":
-                return case.verify(args.directory, args.public, args.journal, events=args.events)
+                return case.verify(
+                    args.directory, args.public, args.journal, events=args.events, policy=policy
+                )
             if bool(args.registry) != bool(args.tenant):
                 raise ValueError("Indiquer --registry et --tenant ensemble")
             if args.registry:
@@ -430,6 +533,8 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
                 args.private,
                 node=args.node,
                 fleet_db=args.fleet_db,
+                policy=policy,
+                receipts=args.receipts,
                 tenant=args.tenant,
                 events=args.events,
             )

@@ -418,23 +418,9 @@ class SignatureDetector:
                 info["sha1"] = hashlib.sha1(content).hexdigest()
                 info["sha256"] = hashlib.sha256(content).hexdigest()
 
-            # Entropie (mesure du caractère aléatoire/chiffré)
-            import math
+            from .entropy import shannon
 
-            entropy = 0.0
-            if content:
-                byte_counts = {}
-                for byte in content:
-                    if byte in byte_counts:
-                        byte_counts[byte] += 1
-                    else:
-                        byte_counts[byte] = 1
-
-                for count in byte_counts.values():
-                    probability = count / len(content)
-                    entropy -= probability * math.log2(probability)
-
-            info["entropy"] = entropy
+            info["entropy"] = shannon(content)
 
             return info
         except Exception as e:

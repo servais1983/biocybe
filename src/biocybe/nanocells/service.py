@@ -153,6 +153,17 @@ class NanoService:
             last_healthy=0,
         )
 
+        self.defense = None
+        protection = config.get("defense", {})
+        if protection.get("enabled") is True:
+            from ..pilot.defense import Defense
+
+            try:
+                self.defense = Defense(protection, self._profile_sha)
+            except Exception:
+                self._stats["defense_errors"] = 1
+                logger.exception("Défense facultative indisponible. Maintien de la collecte Nano.")
+
     def start(self) -> None:
         if self._thread.ident is not None:
             raise RuntimeError("Service déjà démarré")
@@ -166,8 +177,12 @@ class NanoService:
                 self._stats["errors"] += 1
                 logger.error("Trace non créée. Choisir un chemin neuf pour une nouvelle recette.")
         try:
+            if self.defense:
+                self.defense.start()
             self._thread.start()
         except BaseException:
+            if self.defense:
+                self.defense.stop()
             if self._trace:
                 self._trace.close()
             raise
@@ -176,11 +191,16 @@ class NanoService:
         self._stop.set()
         self._wake.set()
         self._thread.join(timeout=5)
+        if self.defense:
+            self.defense.stop()
         if self._thread.is_alive():
             logger.warning("Arrêt différé de la collecte Nano")
 
     def snapshot(self) -> dict[str, int]:
         stats = self._stats.copy()
+        if self.defense:
+            stats.update(self.defense.stats)
+            stats["defense_queue"] = self.defense.queue.qsize()
         stats.update(self.engine.journal_status())
         if self.behavior:
             stats["behavior_samples"] = self.behavior.samples
@@ -514,6 +534,8 @@ class NanoService:
         ):
             self._stats["errors"] += 1
         self._prior = seen
+        if self.defense and emitted:
+            self.defense.files(emitted)
         # La décroissance seule ne signifie pas que le fichier est revenu à
         # sa référence. Le maintien expire si le collecteur cesse de répondre.
         if findings:

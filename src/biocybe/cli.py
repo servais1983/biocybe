@@ -2752,6 +2752,9 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         logger.critical("Démarrage des nanocellules refusé : %s", exc)
         return 2
 
+    if nano and nano.defense:
+        nano.defense.notify = notify_mgr
+
     # Watcher temps-réel — démarré AVANT le noyau pour une protection immédiate
     watcher = None
     watch_dirs: list[str] = list(getattr(args, "watch", []) or [])
@@ -2778,6 +2781,9 @@ def cmd_daemon(args: argparse.Namespace) -> int:
             regen_burst_window=regen_cfg["burst_window"] if regen_cfg else 10.0,
             callback=_inflammation_watch_callback(inflammation),
             regen_callback=_inflammation_regen_callback(inflammation),
+            damage_callback=nano.defense.moved
+            if nano and nano.defense and nano.defense.damage
+            else None,
         )
         watcher.start()
         rt_mode = (
