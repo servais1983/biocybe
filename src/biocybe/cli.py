@@ -2752,6 +2752,9 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         logger.critical("Démarrage des nanocellules refusé : %s", exc)
         return 2
 
+    if nano and nano.defense:
+        nano.defense.notify = notify_mgr
+
     # Watcher temps-réel — démarré AVANT le noyau pour une protection immédiate
     watcher = None
     watch_dirs: list[str] = list(getattr(args, "watch", []) or [])

@@ -20,6 +20,19 @@ def register(parsers: Any) -> None:
     def journal(p: argparse.ArgumentParser) -> None:
         p.add_argument("--journal", type=Path, default=Path("db/incidents/incidents.jsonl"))
 
+    defense = actions("defense", "Politiques et décisions signées")
+    sign = defense.add_parser("sign")
+    sign.add_argument("domain", choices=("policy", "window", "review"))
+    sign.add_argument("body", type=Path)
+    sign.add_argument("--private", type=Path, required=True)
+    sign.add_argument("--out", type=Path, required=True)
+    defense.add_parser("status")
+    review = defense.add_parser("review")
+    review.add_argument("request", type=Path)
+    export = defense.add_parser("export")
+    export.add_argument("--after", type=int, default=0)
+    export.add_argument("--out", type=Path, required=True)
+
     guard = actions("guard", "Sceller et contrôler la référence de récupération")
     guard.add_parser("keygen", help="Nouvelle paire de clés Ed25519").add_argument(
         "directory", type=Path
@@ -362,6 +375,26 @@ def _fleet(args: argparse.Namespace) -> dict[str, Any] | None:
 
 def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
     action = args.pilot_action
+    if args.command == "defense":
+        from ..cli import _load_config
+        from ..inflammation.thymus import Thymus
+        from .decisions import DOMAIN, open_ledger, read
+        from .trust import encode, save_new, signed
+
+        if action == "sign":
+            save_new(args.out, encode(signed(args.private, DOMAIN + args.domain, read(args.body))))
+            return {"ok": True, "file": str(args.out)}
+        settings = (_load_config(args.config) or {})["nanocells"]["defense"]
+        ledger = open_ledger(settings)
+        if action == "export":
+            receipts = ledger.export(args.after)
+            save_new(args.out, encode(receipts))
+            return {"ok": True, "count": len(receipts)}
+        thymus = Thymus(ledger)
+        if action == "review":
+            return dict(thymus.apply(read(args.request)))
+        return {**ledger.verify(), "policy": ledger.policy.hash, "detectors": thymus.states}
+
     if args.command == "guard":
         from . import guard, trust
 

@@ -430,6 +430,13 @@ injmon:
 
 # Nanocellules Rust en observation. Préparer et signer un profil selon docs/NANOCELLS.md.
 nanocells:
+  defense:
+    enabled: false  # Politique signée distincte du profil Nano. Voir docs/RECETTE_THYMUS.md.
+    # issuer: "clé publique de la racine en hexadécimal"
+    # policy: "db/nano/policy.json"
+    # state: "db/nano/decisions.sqlite"
+    # private: "db/nano/service/private.key"
+    # anchor: "db/nano/dernier-recu.json"
   enabled: false
   profile: "db/nano/profile.json"
   publisher: ""            # clé publique Ed25519 hexadécimale approuvée

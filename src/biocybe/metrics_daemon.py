@@ -148,6 +148,11 @@ class DaemonMetricsServer:
                     nano = _safe_call(server.nano_fn)
                     if isinstance(nano, dict):
                         for key in (
+                            "defense_queue",
+                            "defense_errors",
+                            "defense_lost",
+                            "defense_processed",
+                            "defense_alerts",
                             "scans",
                             "emitted",
                             "active",
