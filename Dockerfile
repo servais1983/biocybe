@@ -6,8 +6,10 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae
 ARG PYTHON_VERSION
 USER root
 
-# L'index de base est épinglé. Récupérer les correctifs signés de Wolfi à la reconstruction.
+# L'index de base est épinglé. Afficher les révisions proposées par le dépôt
+# pour distinguer un paquet absent d'une ancienne couche réutilisée.
 RUN apk --no-cache upgrade && \
+    apk --no-cache policy glibc-2.44 && \
     apk add --no-cache "python-${PYTHON_VERSION}" ca-certificates-bundle tini libmagic libstdc++ libgomp
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -59,7 +61,7 @@ RUN python${PYTHON_VERSION} -m venv --without-pip /opt/biocybe && \
 FROM base AS runtime
 # Métadonnées OCI : provenance, corrélation SBOM, traçabilité supply-chain.
 # Remplies dynamiquement au build via --build-arg si besoin (CI).
-ARG BIOCYBE_VERSION=0.2
+ARG BIOCYBE_VERSION=0.4.0.dev0
 ARG BUILD_DATE
 ARG VCS_REF
 LABEL org.opencontainers.image.title="BioCybe" \
