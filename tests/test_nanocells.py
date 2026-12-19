@@ -73,6 +73,59 @@ def test_refuses_existing_decoy_and_duplicate_paths(tmp_path):
     assert not out.exists() and target.read_text() == "before"
 
 
+def test_reference_reopens_the_file_after_each_replacement(tmp_path):
+    root = tmp_path.resolve()
+    path = root / "witness"
+    ref = profile.ReferenceFile(path)
+    with pytest.raises(FileNotFoundError):
+        ref.read()
+    for data in (b"", b"first", b"other", bytes(range(256)) * 300):
+        replacement = root / "new"
+        replacement.write_bytes(data)
+        replacement.replace(path)
+        assert ref.read() == data
+    with path.open("wb") as stream:
+        stream.truncate(profile.MAX_FILE + 1)
+    with pytest.raises(ValueError):
+        ref.read()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Liens POSIX")
+def test_reference_rechecks_all_links_after_a_healthy_cycle(tmp_path):
+    root = tmp_path.resolve()
+    parent = root / "watched"
+    path = parent / "nested" / "file"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"ok")
+    ref = profile.ReferenceFile(path)
+    assert ref.read() == b"ok"
+    moved = parent.rename(root / "moved")
+    parent.symlink_to(moved, target_is_directory=True)
+    with pytest.raises(ValueError):
+        ref.read()
+    parent.unlink()
+    moved.rename(parent)
+    second = root / "other"
+    second.hardlink_to(path)
+    with pytest.raises(ValueError):
+        ref.read()
+    path.unlink()
+    path.symlink_to(second)
+    with pytest.raises(ValueError):
+        ref.read()
+
+
+def test_short_read_never_yields_a_partial_fingerprint(tmp_path, monkeypatch):
+    target = tmp_path.resolve() / "data"
+    target.write_bytes(b"complete")
+    ref = profile.ReferenceFile(target)
+    with monkeypatch.context() as m:
+        m.setattr(os, "read", lambda fd, size: b"part")
+        with pytest.raises(ValueError, match="Modification"):
+            ref.read()
+    assert ref.read() == b"complete"
+
+
 @pytest.mark.parametrize(
     "bad_path", ["relative", "../other", "/tmp/../other", "//host/share", "/file\n"]
 )

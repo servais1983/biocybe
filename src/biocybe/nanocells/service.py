@@ -21,7 +21,7 @@ from . import behavior
 from .cycles import CycleLog
 from .measurement import Meter
 from .notifications import Changes
-from .profile import load, read_regular
+from .profile import ReferenceFile, load
 
 logger = logging.getLogger("biocybe.nanocells")
 
@@ -105,6 +105,9 @@ class NanoService:
         if type(self.interval) is not int or not 1 <= self.interval <= 3600:
             raise ValueError("Intervalle des nanocellules hors limites (1 à 3 600 s)")
         self.profile = load(config)
+        self._references = [
+            (item, ReferenceFile(Path(item["path"]))) for item in self.profile["files"]
+        ]
         self.behavior = behavior.configured(config, self.interval)
         db = config.get("pilot_db")
         if db is not None and (not isinstance(db, str) or not db.strip()):
@@ -318,12 +321,12 @@ class NanoService:
         findings = []
         changed = set()
         groups = []
-        for item in self.profile["files"]:
-            path = Path(item["path"])
+        for item, reference in self._references:
+            path = reference.path
             decoy = item["role"] == "decoy"
             state = "modified"
             try:
-                content = read_regular(path)
+                content = reference.read()
             except FileNotFoundError:
                 content, state = None, "missing"
             except (OSError, ValueError, RuntimeError):

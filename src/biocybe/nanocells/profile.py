@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,27 +19,68 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_POLICY = 1024 * 1024
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+!-]{0,95}")
 SHA = re.compile(r"[a-f0-9]{64}")
+_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+class ReferenceFile:
+    """Seuls les noms du profil sont réutilisés. Aucun état du disque en cache."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._parents = None
+        if sys.platform == "linux" and path.anchor == "/" and ".." not in path.parts:
+            self._parents = tuple(str(p) for p in reversed(path.parents) if p != p.parent)
+
+    def read(self) -> bytes:
+        if self._parents is None:
+            return read_regular(self.path)
+        before = _regular(self.path, MAX_FILE)
+        # Sur ces chemins absolus, chaque composant intermédiaire doit être
+        # un répertoire réel. Refaire le contrôle même après un cycle sain.
+        for parent in self._parents:
+            if not stat.S_ISDIR(os.lstat(parent).st_mode):
+                raise ValueError(f"Chemin indirect : {self.path.name}")
+        return _capture(self.path, MAX_FILE, before)
+
+
+def _regular(path: Path, limit: int) -> os.stat_result:
+    before = os.lstat(str(path))
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+        raise ValueError(f"Fichier lié, spécial ou trop grand : {path.name}")
+    return before
 
 
 def read_regular(path: Path, limit: int = MAX_FILE) -> bytes:
     """Répertoires administrés, fichier final non lié, capture de taille bornée."""
-    before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
-        raise ValueError(f"Fichier lié, spécial ou trop grand : {path.name}")
+    before = _regular(path, limit)
     if path.resolve(strict=True) != path.absolute():
         raise ValueError(f"Chemin indirect : {path.name}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
-        opened = os.fstat(stream.fileno())
+    return _capture(path, limit, before)
+
+
+def _capture(path: Path, limit: int, before: os.stat_result) -> bytes:
+    name = str(path)
+    fd = os.open(name, _FLAGS)
+    try:
+        opened = os.fstat(fd)
         if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode):
             raise ValueError("Substitution du fichier")
-        data = stream.read(before.st_size + 1)
-        after = os.fstat(stream.fileno())
+        data = os.read(fd, before.st_size + 1)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
     if (
         len(data) > limit
+        or after.st_nlink != 1
+        or len(data) != before.st_size
         or len(data) != after.st_size
         or before.st_mtime_ns != after.st_mtime_ns
-        or not os.path.samestat(after, path.lstat())
+        or not os.path.samestat(after, os.lstat(name))
     ):
         raise ValueError("Modification pendant la lecture")
     return data
