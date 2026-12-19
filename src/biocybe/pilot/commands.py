@@ -22,7 +22,7 @@ def register(parsers: Any) -> None:
 
     defense = actions("defense", "Politiques et décisions signées")
     sign = defense.add_parser("sign")
-    sign.add_argument("domain", choices=("policy", "window", "review"))
+    sign.add_argument("domain", choices=("policy", "window", "review", "observations"))
     sign.add_argument("body", type=Path)
     sign.add_argument("--private", type=Path, required=True)
     sign.add_argument("--out", type=Path, required=True)
@@ -91,6 +91,7 @@ def register(parsers: Any) -> None:
             p.add_argument("--events", type=Path, help="Export système JSONL du même hôte")
 
     p = dfir.add_parser("case", help="Constituer et signer le dossier d'un incident")
+    p.add_argument("--receipts", type=Path)
     journal(p)
     p.add_argument("--events", type=Path, help="Export système JSONL du même hôte")
     p.add_argument("incident")
@@ -102,6 +103,9 @@ def register(parsers: Any) -> None:
     source.add_argument("--registry", type=Path)
     p.add_argument("--tenant")
     p = dfir.add_parser("verify", help="Contrôler la signature et les pièces")
+    p.add_argument(
+        "--defense", action="store_true", help="Vérifier les reçus de la politique locale"
+    )
     p.add_argument("--events", type=Path, help="Comparer l'export système au dossier signé")
     p.add_argument("directory", type=Path)
     p.add_argument("--public", type=Path, required=True)
@@ -448,8 +452,17 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
         if action in ("case", "verify"):
             from . import case
 
+            policy = None
+            if getattr(args, "receipts", None) or getattr(args, "defense", False):
+                from ..cli import _load_config
+                from .decisions import Policy, read
+
+                cfg = (_load_config(args.config) or {})["nanocells"]["defense"]
+                policy = Policy(cfg["issuer"], read(cfg["policy"]))
             if action == "verify":
-                return case.verify(args.directory, args.public, args.journal, events=args.events)
+                return case.verify(
+                    args.directory, args.public, args.journal, events=args.events, policy=policy
+                )
             if bool(args.registry) != bool(args.tenant):
                 raise ValueError("Indiquer --registry et --tenant ensemble")
             if args.registry:
@@ -463,6 +476,8 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any] | None:
                 args.private,
                 node=args.node,
                 fleet_db=args.fleet_db,
+                policy=policy,
+                receipts=args.receipts,
                 tenant=args.tenant,
                 events=args.events,
             )

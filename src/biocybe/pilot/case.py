@@ -11,6 +11,7 @@ from .. import __version__
 from ..nanocells.profile import read_regular
 from . import graph
 from .correlation import correlate
+from .decisions import Policy, read, require
 from .dfir import Journal, html_report, utc
 from .fleet import Fleet, valid_node
 from .trust import checked, digest, encode, save_new, signed
@@ -45,6 +46,26 @@ def _hashes(directory: Path) -> dict[str, str]:
     return {f: digest(read_regular(directory / f, MAX_BYTES)) for f in FILES}
 
 
+def _receipts(report, policy, receipts, *, strict=False):
+    require(isinstance(receipts, list) and len(receipts) <= 10000)
+    ids = {e["id"] for e in report["events"] if e["type"] == "signal"}
+    selected = []
+    last = 0
+    for envelope in receipts:
+        body = policy.receipt(envelope)
+        require(body["seq"] > last, "Reçu dupliqué ou désordonné")
+        last = body["seq"]
+        data = body["data"]
+        refs = {data.get("signal")}
+        if body["kind"] in ("damage.trace", "damage.alert"):
+            refs.update(r["id"] for group in data["facts"].values() for r in group)
+        if ids.intersection(refs):
+            selected.append(envelope)
+        elif strict:
+            raise ValueError("Pièce étrangère à l'incident")
+    return selected
+
+
 def build(
     journal: Path,
     incident: str,
@@ -56,6 +77,8 @@ def build(
     tenant: str | None = None,
     events: Path | None = None,
     exercise: bool = False,
+    policy: Policy | None = None,
+    receipts: Path | None = None,
 ) -> dict[str, Any]:
     if (node is None) != (fleet_db is None) or (tenant is not None and fleet_db is None):
         raise ValueError("Indiquer ensemble le poste et le registre du parc")
@@ -64,6 +87,16 @@ def build(
     report = data.reconstruct(incident, events)
     if node is not None and fleet_db is not None:
         report["fleet"] = _links(report, node, fleet_db, tenant)
+    if receipts is not None:
+        if (
+            policy is None
+            or (tenant and tenant != policy.scope["tenant"])
+            or (node and node != policy.scope["node"])
+        ):
+            raise ValueError("Portée des reçus incohérente")
+        report["defense"] = _receipts(report, policy, read(receipts, MAX_BYTES))
+        require(report["defense"], "Aucun reçu lié aux signaux")
+        require(len(encode(report)) <= MAX_BYTES, "Chronologie trop volumineuse")
     gaps = report["graph"]["summary"]["has_gaps"]
     report["review"] = {
         "gaps_detected": gaps,
@@ -84,6 +117,9 @@ def build(
         "gaps_detected": gaps,
         "files": _hashes(directory),
     }
+    if receipts is not None and policy is not None:
+        body["defense_policy"] = policy.hash
+        body["defense_scope"] = policy.scope
     if events is not None:
         body["events_sha256"] = report["graph"]["input"]["sha256"]
     save_new(directory / "manifest.json", encode(signed(private, PURPOSE, body)))
@@ -91,7 +127,12 @@ def build(
 
 
 def verify(
-    directory: Path, public: Path, journal: Path | None = None, *, events: Path | None = None
+    directory: Path,
+    public: Path,
+    journal: Path | None = None,
+    *,
+    events: Path | None = None,
+    policy: Policy | None = None,
 ) -> dict[str, Any]:
     directory = directory.absolute()
     envelope = json.loads(read_regular(directory / "manifest.json", 65536))
@@ -100,6 +141,15 @@ def verify(
         "files"
     ] != _hashes(directory):
         raise ValueError("Contenu du dossier modifié")
+    if "defense_policy" in body:
+        if (
+            policy is None
+            or body["defense_policy"] != policy.hash
+            or body["defense_scope"] != policy.scope
+        ):
+            raise ValueError("Politique des reçus requise")
+        report = read(directory / "timeline.json", MAX_BYTES)
+        require(_receipts(report, policy, report["defense"], strict=True))
     if journal is not None and Journal(journal).sha256 != body["journal_sha256"]:
         raise ValueError("Le journal diffère de l'instantané signé")
     if events is not None and digest(read_regular(events.absolute(), graph.MAX_BYTES)) != body.get(

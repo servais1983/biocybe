@@ -284,6 +284,15 @@ def html_report(report: dict[str, Any], path: Path, *, exercise: bool = False) -
                 for ev in match["evidence"]:
                     reference = " → ".join(ev.get("chain") or [ev["reference"]])
                     summary += f"<small>{utc(ev['time'])} · {escape(ev['node'])} · {escape(reference)}</small>"
+    if receipts := report.get("defense"):
+        summary += "<h2>Décisions signées de défense</h2>"
+        for item in receipts:
+            body = item["body"]
+            summary += f"<p>#{body['seq']} · {escape(body['kind'])} · {utc(body['utc'])}</p>"
+            if "host" in body["data"]:
+                score = body["data"]["host"]
+                summary += f"<p>Dommage sur le poste {score['total']}/100 · simulation</p>"
+                summary += f"<pre>{escape(json.dumps(score['points'], indent=2))}</pre>"
     if links_nano := report.get("activity"):
         if (
             links_nano["chains"]

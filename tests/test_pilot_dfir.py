@@ -139,3 +139,28 @@ def test_intermediate_signals_without_extra_notifications(tmp_path):
         result = dfir.Journal(path).timeline(inc.incident_id)
         assert result["signals"] == (2 if enabled else 1)
         assert notifications == ["opened"]
+
+
+def test_receipts_require_pinned_policy(journal, tmp_path):
+    from scripts.defense_lab import Lab
+
+    from biocybe.pilot import case
+
+    lab = Lab(tmp_path)
+    path, incident = journal
+    sid = next(
+        e["id"] for e in dfir.Journal(path).timeline(incident)["events"] if e["type"] == "signal"
+    )
+    lab.ledger.record("thymus.match", "test", {"signal": sid})
+    lab.ledger.record("thymus.match", "other", {"signal": "ffffffffffff"})
+    pieces = tmp_path / "receipts"
+    pieces.write_bytes(trust.encode(lab.ledger.export()))
+    out = tmp_path / "case"
+    public = tmp_path / "lead/public.hex"
+    case.build(
+        path, incident, out, tmp_path / "lead/private.key", receipts=pieces, policy=lab.policy
+    )
+    assert len(json.loads((out / "timeline.json").read_bytes())["defense"]) == 1
+    with pytest.raises(ValueError):
+        case.verify(out, public, path)
+    assert case.verify(out, public, path, policy=lab.policy)["ok"]

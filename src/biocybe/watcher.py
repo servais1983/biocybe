@@ -103,6 +103,12 @@ class _ScanHandler(FileSystemEventHandler):
     def _path_str(self, src: str | bytes) -> str:
         return os.fsdecode(src)
 
+    damage_callback: Callable[[str, str], None] | None = None
+
+    def on_moved(self, event: FileSystemEvent) -> None:
+        if self.damage_callback and not event.is_directory:
+            self.damage_callback(self._path_str(event.src_path), self._path_str(event.dest_path))
+
     def on_created(self, event: FileSystemEvent) -> None:
         src = self._path_str(event.src_path)
         if event.is_directory or self._should_skip(src):
@@ -211,6 +217,7 @@ class FileSystemWatcher:
         regen_burst_threshold: int = 5,
         regen_burst_window: float = 10.0,
         regen_callback: RegenCallback | None = None,
+        damage_callback: Callable[[str, str], None] | None = None,
     ):
         self.directories = [Path(d).resolve() for d in directories]
         self.cell = cell or BCell("realtime_watcher")
@@ -241,6 +248,8 @@ class FileSystemWatcher:
         self._handler = _ScanHandler(
             self._queue, self._queue_lock, excluded_dirs, excluded_suffixes
         )
+
+        self._handler.damage_callback = damage_callback
 
     # ---- Lifecycle ------------------------------------------------------
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import secrets
 import threading
 import time
 
@@ -19,6 +20,11 @@ class Defense:
         policy = self.log.policy
         require(profile == policy.profile, "Politique et profil incompatibles")
         self.thymus = Thymus(self.log)
+        self.damage = None
+        if policy.body["damage"]:
+            from ..inflammation.damage_sources import Sources
+
+            self.damage = Sources(self.log, self.alert, policy.body["damage"])
         self.notify = None
         self.queue = queue.Queue(maxsize=256)
         self.done = threading.Event()
@@ -39,6 +45,10 @@ class Defense:
         except queue.Full:
             self.stats["defense_lost"] += 1
 
+    def moved(self, src, dst):
+        if self.damage and src in self.damage.files:
+            self.submit("move", (src, dst, secrets.token_hex(6)))
+
     def files(self, signals):
         for sig in signals:
             if sig.kind in ("integrity_change", "decoy_tamper") and sig.details.get(
@@ -50,6 +60,9 @@ class Defense:
                     sig.details["state"],
                 )
                 self.submit("file", (key, sig.signal_id, sig.details.get("memory")))
+                if self.damage:
+                    path = sig.details["path"]
+                    self.submit("move", (path, path, sig.signal_id))
 
     def alert(self, title, body, critical=False):
         self.stats["defense_alerts"] += 1
@@ -69,6 +82,8 @@ class Defense:
             )
 
     def handle(self, kind, value):
+        if kind == "move" and self.damage:
+            self.damage.change(*value, time.monotonic())
         if kind == "file":
             key, sid, _memory = value
             matches = self.thymus.observe(key, sid)
@@ -76,7 +91,15 @@ class Defense:
                 self.alert("Règle validée", dict(signal=sid, rules=matches))
 
     def tick(self):
-        pass
+        if self.damage:
+            self.damage.tick(time.monotonic())
+            self.stats["defense_partial"] = int(
+                bool(self.stats["defense_lost"])
+                or any(
+                    v in {"unknown", "partial", "unverified", "stale"}
+                    for v in self.damage.model.coverage.values()
+                )
+            )
 
     def run(self):
         deadline = 0.0
